@@ -13,6 +13,16 @@ export function claudeToOpenAIRequest(model, body, stream, credentials, opts = {
     stream: stream
   };
 
+  // OpenAI-совместимый апстрим отдаёт usage отдельным кадром-трейлером после
+  // finish-кадра и часто только по запросу (OpenAI, xAI, Respan, Nebius).
+  // Claude-клиент попросить его не может, поэтому его финальный message_delta
+  // уходил с нашей оценкой токенов. Просим сами; для нестриминга поле не нужно
+  // (часть апстримов отвечает на него 400 — см. DefaultExecutor.transformRequest),
+  // а транспорт без stream_options отказывается через quirk streamOptionsUnsupported.
+  if (stream === true && opts.requestUsage !== false && result.stream_options === undefined) {
+    result.stream_options = { include_usage: true };
+  }
+
   // Max tokens
   if (body.max_tokens) {
     result.max_tokens = adjustMaxTokens(body);

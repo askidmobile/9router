@@ -36,6 +36,9 @@ export default {
       header: "Authorization",
       scheme: "<user_id> <access_token>", // placeholder — real value built in executor
     },
+    // /completions is Zed's own NDJSON proxy, not /v1/chat/completions: `stream_options`
+    // is undefined there, so the gateway must not ask for a usage trailer for Claude clients.
+    quirks: { streamOptionsUnsupported: true },
     usage: {
       url: "https://cloud.zed.dev/client/users/me", // verified in zed_account.rs
     },

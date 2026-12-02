@@ -39,6 +39,10 @@ export default {
     // a Chat Completions body, and the streaming frames carry chat.completion.chunk payloads.
     // So the existing OpenAI translators apply and the response needs no translation at all.
     auth: { header: "aws-sigv4", scheme: "raw" },
+    // The wire is Bedrock's event-stream framing of Chat chunks, not /v1/chat/completions:
+    // `stream_options` has no defined meaning there, so the gateway must not ask for a usage
+    // trailer on a Claude client's behalf.
+    quirks: { streamOptionsUnsupported: true },
   },
   // Like `bedrock`: which ids an account can call varies by region and enabled inference
   // profiles, so anything is allowed through and only the known-live ones are listed.

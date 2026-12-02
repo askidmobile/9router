@@ -31,6 +31,11 @@ const STRIP_RULES = [
   { provider: "groq", dropMessageFields: ["reasoning_content", "reasoning", "reasoning_details"] },
   { provider: "mistral", dropMessageFields: ["reasoning_content", "reasoning", "reasoning_details"] },
   { provider: "cerebras", dropMessageFields: ["reasoning_content", "reasoning", "reasoning_details"] },
+  // Claude-клиентам транслятор claude→openai просит usage-трейлер через
+  // stream_options (иначе часть апстримов расчёт токенов не присылает). Mistral
+  // так же строго валидирует неизвестные поля тела (422 extra_forbidden) и
+  // всегда отдаёт usage в последнем кадре — просьба там не нужна и ломает запрос.
+  { provider: "mistral", drop: ["stream_options"] },
   // NVIDIA NIM treats `reasoning` and `reasoning_content` as aliases for one
   // field; sending both makes its deserializer report a duplicate field. Keep
   // the OpenAI canonical spelling on assistant history.

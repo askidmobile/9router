@@ -100,6 +100,9 @@ export function translateRequest(sourceFormat, targetFormat, model, body, stream
 
   const translationOptions = {
     preserveCacheControl: targetFormat === FORMATS.OPENAI && !!PROVIDERS[provider]?.quirks?.preserveCacheControl,
+    // Claude-клиент не может попросить usage-трейлер сам — за него это делает
+    // транслятор claude→openai, кроме транспортов, где stream_options не определён.
+    requestUsage: targetFormat === FORMATS.OPENAI && !PROVIDERS[provider]?.quirks?.streamOptionsUnsupported,
   };
 
   // If same format, skip translation steps
