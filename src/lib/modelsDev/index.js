@@ -15,14 +15,24 @@ export const CATALOG_TTL_MS = 24 * 60 * 60 * 1000; // 24h
 const kv = makeKv("modelsDev");
 
 let memCache = { catalog: null, fetchedAt: 0 };
+// Single-flight холодного чтения: конкурентные вызовы делят один промис
+// чтения каталога из БД вместо параллельного чтения 6 МБ каждым.
+let catalogRead = null;
 
 async function readStoredCatalog() {
   if (memCache.catalog) return memCache;
-  const [catalog, fetchedAt] = await Promise.all([kv.get("catalog"), kv.get("fetchedAt")]);
-  if (catalog && fetchedAt) {
-    memCache = { catalog, fetchedAt };
+  if (!catalogRead) {
+    catalogRead = (async () => {
+      const [catalog, fetchedAt] = await Promise.all([kv.get("catalog"), kv.get("fetchedAt")]);
+      if (catalog && fetchedAt) {
+        memCache = { catalog, fetchedAt };
+      }
+      return memCache;
+    })().finally(() => {
+      catalogRead = null;
+    });
   }
-  return memCache;
+  return catalogRead;
 }
 
 /**
@@ -170,9 +180,28 @@ export async function peekCatalog() {
   return stored.catalog ? { catalog: stored.catalog, fetchedAt: stored.fetchedAt } : { catalog: null, fetchedAt: 0 };
 }
 
+/**
+ * Прочитать только малый ключ fetchedAt из kv, не трогая memCache и сам
+ * каталог (~6 МБ). Дешёвая проверка актуальности для потребителей,
+ * мемоизирующих работу на версию кеша (модальный индекс цен): тёплый
+ * memCache сам по себе не показывает обновление кеша другим процессом
+ * (дашбордом), версию нужно сверять по БД.
+ */
+export async function readStoredFetchedAt() {
+  return await kv.get("fetchedAt");
+}
+
+/**
+ * Сбросить in-memory кеш каталога: следующий peekCatalog()/getCatalog()
+ * перечитает каталог из kv, а не отдаст устаревшую память.
+ */
+export function invalidateStoredCatalogCache() {
+  memCache = { catalog: null, fetchedAt: 0 };
+}
+
 /** Test hook: drop the in-memory cache. */
 export function __resetCacheForTests() {
-  memCache = { catalog: null, fetchedAt: 0 };
+  invalidateStoredCatalogCache();
 }
 
 // Exact identities and reviewed aliases; ambiguous cross-provider matches are not guessed.
