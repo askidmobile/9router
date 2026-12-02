@@ -262,13 +262,27 @@ OpenAI Chat JSON and SSE include `usage.cost` in USD.
 Responses SSE places it in `response.completed.response.usage`; Claude's final
 `message_delta` includes the identity and cost. Read the terminal usage event.
 `cost_details.source` is `provider` for an upstream-reported bill, `pricing` for
-an estimate using configured model prices, and `unavailable` for unknown prices.
+an estimate using configured model prices, `models.dev` for the models.dev list
+price, and `unavailable` for unknown prices.
 Unknown pricing is `null`; explicit free/subscription route prices can be zero.
 `cost_details.estimated` distinguishes a rate estimate from a reported bill.
 `billable_tokens` records the raw, canonical counts used for rate estimates: the
 legacy 2000-token client context buffer is not charged. Cache discounts (including
 explicit zero rates), cache writes, and reasoning output subsets are respected.
 The usage journal persists that same per-model cost.
+
+Price resolution is configured model price → static price tables → modal
+models.dev list price by base model id (after the last `/`). The last step is
+reported as `cost_details.source: "models.dev"` and is always an estimate; the
+models.dev catalog is read from the local cache only (an index keyed by cache
+version, refreshed when the cache version changes, never from the network on a
+request path). A model without a price anywhere stays `null`/`unavailable`.
+
+A gateway token estimate (`usage.estimated: true`) gets a rate-based cost too,
+computed on the estimate minus the legacy context buffer and flagged
+`cost_details.estimated: true`. This covers the Chat finish chunk, Claude's
+`message_delta` and the `response.completed` of a repetition cut; upstream
+estimates that arrive as usage are billed as reported.
 
 Fallback/round-robin/vision Combos report the successful executed model and its
 completion cost. Fusion adds all observed panel calls plus the final judge call,
@@ -280,6 +294,13 @@ upstream calls cannot be reconstructed; this is not a provider invoice.
 Chat and Combo also expose CORS-readable `X-9Router-Provider` and
 `X-9Router-Model`. JSON exposes `X-9Router-Cost` when known. Streaming cannot know
 the final cost when headers are sent, so final cost is in terminal SSE usage.
+For an OpenAI-compatible node `provider` (body and header) is the node prefix
+(`relayfast`), so `provider`/`model` names the Combo member a client asked for;
+the journal and routing keep the internal id. Built-in providers are unchanged.
+`/v1/models` entries with a known price carry `pricing` in the OpenRouter shape
+(`prompt`, `completion`, `input_cache_read`, `input_cache_write` as USD-per-token
+strings; `0` means free; the field is omitted when the price is unknown and is
+never `-1`). A Combo takes the price of its first priced member.
 These fields add to the existing wire shapes; tokens, text and tool calls keep
 their existing contracts. Claude Haiku 5.5 uses `claude-adaptive` (including dotted
 and hyphenated IDs); legacy Haiku keeps budget thinking. Claude normalization
@@ -295,6 +316,28 @@ Ollama terminal event. Combo guards and clients may cancel immediately after
 that event; waiting for HTTP EOF could otherwise lose the final usage record.
 An ordinary Chat `finish_reason` still allows a later usage trailer before
 `[DONE]`, and EOF remains a fallback when no explicit sentinel arrives.
+
+A Claude client on an OpenAI upstream would lose that trailer (the OpenAI→Claude
+translator drops frames without `choices[0]`), so its final `message_delta`
+carried the gateway estimate only. Now the request asks the upstream for usage
+(`stream_options.include_usage`, streaming only; strict validators such as
+Mistral drop the field through `STRIP_RULES`) and the stream holds only the
+terminal pair (`message_delta` + `message_stop`) for at most
+`PENDING_COMPLETION_FLUSH_MS` (3 s); the finish chunk's payload — text,
+reasoning, closing blocks, buffered tool-call arguments — is not delayed. The
+terminal is released by the first of: usage trailer (real usage and cost),
+`[DONE]`, EOF, an upstream error frame, or the timer (estimate, then the stream
+is terminated). Exactly one terminal is emitted, whatever the upstream sends
+afterwards, and the journal record is written before it. The released terminal
+goes through the same usage handling as any finish frame: valid usage keeps the
+client context buffer, missing or zero-stub usage gets the estimate (also for a
+tool-only answer). For this pair the Combo upstream validator lets an
+error-only frame that follows the finish reach the translator; errors before
+or inside the finish still fail the request. An upstream transport failure
+inside the hold window ends the stream without a terminal; before this change
+the terminal had already been sent by then. Keep
+`COMBO_STREAM_IDLE_TIMEOUT_MS` above 3000: a smaller idle budget can cut the
+stream before the held terminal is released.
 
 The direct native Gemini `/v1beta` endpoint preserves its identity and token
 usage contract; `usageMetadata.cost` is not guaranteed there. The cost contract
