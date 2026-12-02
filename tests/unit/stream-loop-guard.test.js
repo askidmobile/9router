@@ -65,12 +65,12 @@ async function readAll(stream) {
 
 // Прогоняем кадры через настоящий pipeWithDisconnect + createDisconnectAwareStream,
 // чтобы проверить и закрытие потока, и колбэки контроллера.
-async function runStream({ frames, targetFormat, sourceFormat, provider = "test" }) {
+async function runStream({ frames, targetFormat, sourceFormat, provider = "test", responseMetadata }) {
   const controller = makeController();
   const onCut = vi.fn();
   const transform = createSSETransformStreamWithLogger(
     targetFormat, sourceFormat, provider, null, null, "test-model", "conn", { model: "test-model" },
-    null, null, null, null, null, vi.fn(), undefined, onCut,
+    null, null, null, null, null, vi.fn(), responseMetadata, onCut,
   );
   const body = createDisconnectAwareStream(
     { readable: upstream(frames).pipeThrough(transform), writable: { getWriter: () => ({ abort: async () => {} }) } },
@@ -129,6 +129,40 @@ describe("loop guard: chat -> Responses (Codex)", () => {
       .filter((e) => e.type === "response.output_text.delta")
       .reduce((n, e) => n + String(e.delta || "").split(LINE).length - 1, 0);
     expect(delivered).toBeLessThan(DEFAULT_MIN_REPEATS);
+  });
+
+  it("оценка в response.completed получает estimated и числовую стоимость", async () => {
+    const { createResponseMetadata } = await import("../../open-sse/utils/responseMetadata.js");
+    const repeats = Array(DEFAULT_MIN_REPEATS + 5).fill(LINE);
+    const responseMetadata = createResponseMetadata({
+      provider: "test", model: "m", estimateCost: true, resolvePricing: () => ({ input: 2, output: 4 }),
+    });
+    const { text } = await runStream({
+      frames: [
+        roleChunk(),
+        contentChunk("Сборка и тесты прошли, проверяю карточку.\n"),
+        contentChunk(repeats.join("\n") + "\n"),
+        finishChunk(),
+        DONE,
+      ],
+      targetFormat: FORMATS.OPENAI,
+      sourceFormat: FORMATS.OPENAI_RESPONSES,
+      responseMetadata,
+    });
+
+    const events = responsesEvents(text);
+    const completed = events.filter((e) => e.type === "response.completed");
+    // Терминал по-прежнему ровно один
+    expect(completed).toHaveLength(1);
+    expect(events.map((e) => e.type)[events.length - 1]).toBe("response.completed");
+
+    const usage = completed[0].response?.usage;
+    expect(usage?.estimated).toBe(true);
+    expect(typeof usage?.cost).toBe("number");
+    // Стоимость по оценке за вычетом буфера 2000 (input 2 / output 4 USD за 1M)
+    const billablePrompt = usage.input_tokens - 2000;
+    expect(usage.cost).toBeCloseTo(billablePrompt * 2 / 1e6 + usage.output_tokens * 4 / 1e6, 12);
+    expect(usage.cost_details).toMatchObject({ source: "pricing", estimated: true });
   });
 });
 

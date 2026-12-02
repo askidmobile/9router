@@ -2,7 +2,9 @@ import { calculateCostFromTokens } from "../providers/pricing.js";
 import { canonicalizeUsage } from "./usageTracking.js";
 
 /** USD accounting shared by client responses and the usage journal. */
-export function calculateResponseCost(usage, pricing) {
+export function calculateResponseCost(usage, pricing, { source = "pricing" } = {}) {
+  // Допустимы "pricing" и "models.dev"; иное значение — как тариф из таблиц.
+  const rateSource = source === "models.dev" ? source : "pricing";
   const reported = usage?.cost;
   if (typeof reported === "number" && Number.isFinite(reported) && reported >= 0) {
     return { cost: reported, cost_details: { ...usage.cost_details, currency: "USD", source: usage.cost_details?.source || "provider", estimated: usage.cost_details?.estimated ?? false } };
@@ -22,6 +24,6 @@ export function calculateResponseCost(usage, pricing) {
   };
   const cost = calculateCostFromTokens(billable, pricing);
   return Number.isFinite(cost) && cost >= 0
-    ? { cost, cost_details: { currency: "USD", source: "pricing", estimated: true, billable_tokens: tokens } }
+    ? { cost, cost_details: { currency: "USD", source: rateSource, estimated: true, billable_tokens: tokens } }
     : { cost: null, cost_details: { currency: "USD", source: "unavailable", estimated: false } };
 }

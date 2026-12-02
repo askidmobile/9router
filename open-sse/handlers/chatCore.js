@@ -619,7 +619,15 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
       return createErrorResult(statusCode, errMsg, resetsAtMs, upstreamResponseHeaders(providerResponse.headers), errorDetails);
     }
 
-    const sharedCtx = { provider, model, body, stream, translatedBody, finalBody, requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess, pxpipe: pxpipeSummary, reqTag, log, signal, trackDone, requestPolicy };
+    // Читаемая метка ноды для тела ответа и заголовка; внутренний provider
+    // (id/UUID) везде остаётся как есть — журнал, requestDetails, маршрутизация.
+    // Одиночный суррогат в префиксе сорвал бы encodeURIComponent заголовка —
+    // такая метка не используется.
+    const nodePrefix = credentials?.providerSpecificData?.prefix;
+    const providerLabel = typeof nodePrefix === "string" && nodePrefix.trim()
+      && (typeof nodePrefix.isWellFormed !== "function" || nodePrefix.isWellFormed())
+      ? nodePrefix.trim() : undefined;
+    const sharedCtx = { provider, model, body, stream, translatedBody, finalBody, requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess, pxpipe: pxpipeSummary, reqTag, log, signal, trackDone, requestPolicy, providerLabel };
     const appendLog = (extra) => appendRequestLog({ model, provider, connectionId, ...extra }).catch(() => { });
 
     // Provider forced streaming but client wants JSON

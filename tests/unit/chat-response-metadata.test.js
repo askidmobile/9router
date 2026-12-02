@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import "../translator/registerAll.js";
 
-const { execute, getPricing } = vi.hoisted(() => ({ execute: vi.fn(), getPricing: vi.fn() }));
-vi.mock("@/lib/db/repos/pricingRepo.js", () => ({ getPricing }));
+const { execute, getPricing, createPriceResolver } = vi.hoisted(() => ({ execute: vi.fn(), getPricing: vi.fn(), createPriceResolver: vi.fn() }));
+vi.mock("@/lib/db/repos/pricingRepo.js", () => ({ getPricing, createPriceResolver }));
 vi.mock("../../open-sse/executors/index.js", () => ({
   getExecutor: provider => ({ noAuth: true, execute: options => execute(provider, options) }),
 }));
@@ -59,18 +59,35 @@ function respond(payload, { format = FORMATS.OPENAI, stream = false, sentModel, 
   });
 }
 
-function request({ provider = "openai-compatible-primary", model = "gpt-4o", format = FORMATS.OPENAI, stream = false, messages = [{ role: "user", content: "hello" }] } = {}) {
+function request({ provider = "openai-compatible-primary", model = "gpt-4o", format = FORMATS.OPENAI, stream = false, messages = [{ role: "user", content: "hello" }], providerPrefix } = {}) {
   const body = format === FORMATS.OPENAI_RESPONSES
     ? { model, input: "hello", stream }
     : { model, messages, stream, max_tokens: 32 };
   return handleChatCore({
-    body, modelInfo: { provider, model }, credentials: {}, log,
+    body, modelInfo: { provider, model },
+    credentials: providerPrefix ? { providerSpecificData: { prefix: providerPrefix } } : {},
+    log,
     sourceFormatOverride: format,
     clientRawRequest: { endpoint: "/v1/test", body: { ...body, model: "user-alias" }, headers: {} },
   });
 }
 
-beforeEach(() => { execute.mockReset(); getPricing.mockResolvedValue({ "openai-compatible-primary": { "gpt-4o": { input: 2, output: 4 } } }); });
+// Резоллер-снимок в духе Phase 1: сохранённая карта цен → source "pricing",
+// остальное — «цены нет». Отдельные тесты подменяют его через mockResolvedValue.
+const defaultResolver = async () => {
+  const prices = await getPricing();
+  return (provider, id) => prices[provider]?.[id]
+    ? { pricing: prices[provider][id], source: "pricing" }
+    : { pricing: null, source: null };
+};
+
+beforeEach(() => {
+  execute.mockReset();
+  getPricing.mockReset();
+  getPricing.mockResolvedValue({ "openai-compatible-primary": { "gpt-4o": { input: 2, output: 4 } } });
+  createPriceResolver.mockReset();
+  createPriceResolver.mockImplementation(defaultResolver);
+});
 
 describe("client response identity through chatCore", () => {
   it.each([FORMATS.OPENAI, FORMATS.OPENAI_RESPONSES, FORMATS.CLAUDE])("reports the upstream revision for %s JSON", async format => {
@@ -421,14 +438,121 @@ describe("client-visible cost and headers", () => {
     const result = await request({ format: FORMATS.OPENAI_RESPONSES });
     expect((await result.response.json()).usage).toMatchObject({ cost: 0.123, cost_details: { source: "provider", estimated: false, upstream_inference_cost: 0.1 } });
   });
-  it.each([FORMATS.OPENAI, FORMATS.CLAUDE])("marks estimated client usage as unpriced without raw upstream usage (%s)", async format => {
+  it.each([FORMATS.OPENAI, FORMATS.CLAUDE])("prices the estimated usage by saved rates without the context buffer (%s)", async format => {
     const tail = chunk({}, "gpt-4o", "stop");
     delete tail.usage;
     respond(sse([chunk({ content: "hello" }, "gpt-4o"), tail, "[DONE]"]), { stream: true });
     const result = await request({ format, stream: true });
     const events = frames(await result.response.text());
     const terminal = events.findLast(event => event.usage);
+    const billable = {
+      prompt_tokens: (terminal.usage.prompt_tokens ?? terminal.usage.input_tokens) - 2000,
+      completion_tokens: terminal.usage.completion_tokens ?? terminal.usage.output_tokens,
+    };
+    expect(terminal.usage.estimated).toBe(true);
+    expect(terminal.usage.cost).toBeCloseTo(billable.prompt_tokens * 2 / 1e6 + billable.completion_tokens * 4 / 1e6, 12);
+    expect(terminal.usage.cost_details).toMatchObject({ source: "pricing", estimated: true });
+    expect(terminal.usage.cost_details.billable_tokens)
+      .toMatchObject({ prompt_tokens: billable.prompt_tokens, completion_tokens: billable.completion_tokens });
+  });
+  it.each([FORMATS.OPENAI, FORMATS.CLAUDE])("keeps the estimated usage unpriced when the model has no rate (%s)", async format => {
+    const tail = chunk({}, "gpt-4o", "stop");
+    delete tail.usage;
+    respond(sse([chunk({ content: "hello" }, "gpt-4o"), tail, "[DONE]"]), { stream: true });
+    const result = await request({ provider: "clinepass", model: "cline-pass/gpt-4o", format, stream: true });
+    const events = frames(await result.response.text());
+    const terminal = events.findLast(event => event.usage);
     expect(terminal?.usage).toMatchObject({ cost: null, cost_details: { source: "unavailable", estimated: false } });
+  });
+  it.each([FORMATS.OPENAI, FORMATS.CLAUDE])("prices the estimate when upstream sends zeroed usage placeholders (%s)", async format => {
+    const tail = { ...chunk({}, "gpt-4o", "stop"), usage: { prompt_tokens: 0, completion_tokens: 0 } };
+    respond(sse([chunk({ content: "hello" }, "gpt-4o"), tail, "[DONE]"]), { stream: true });
+    const result = await request({ format, stream: true });
+    const events = frames(await result.response.text());
+    const terminal = events.findLast(event => event.usage);
+    expect(terminal.usage.estimated).toBe(true);
+    expect(terminal.usage.cost).toBeGreaterThan(0);
+    expect(terminal.usage.cost_details).toMatchObject({ source: "pricing", estimated: true });
+  });
+  it.each([FORMATS.OPENAI, FORMATS.CLAUDE])("charges an upstream estimate on its own numbers without stripping the buffer (%s)", async format => {
+    const tail = { ...chunk({}, "gpt-4o", "stop"), usage: { prompt_tokens: 37, completion_tokens: 5, estimated: true } };
+    respond(sse([chunk({ content: "hello" }, "gpt-4o"), tail, "[DONE]"]), { stream: true });
+    const result = await request({ format, stream: true });
+    const events = frames(await result.response.text());
+    const terminal = events.findLast(event => event.usage);
+    expect(terminal.usage.cost).toBeCloseTo(37 * 2 / 1e6 + 5 * 4 / 1e6, 12);
+    expect(terminal.usage.cost_details).toMatchObject({ source: "pricing", estimated: true, billable_tokens: { prompt_tokens: 37, completion_tokens: 5 } });
+  });
+  it("exposes the node prefix as provider in SSE frames and headers", async () => {
+    respond(sse([chunk({ role: "assistant" }, "gpt-4o"), chunk({ content: "hello" }), chunk({}, null, "stop"), "[DONE]"]), { stream: true, split: true });
+    const result = await request({ stream: true, providerPrefix: "relayfast" });
+    expect(result.response.headers.get("x-9router-provider")).toBe("relayfast");
+    const events = frames(await result.response.text());
+    expect(events.length).toBeGreaterThan(0);
+    for (const event of events) expect(event).toMatchObject({ provider: "relayfast" });
+  });
+  it("exposes the node prefix in the Claude stream and keeps the internal id without a prefix", async () => {
+    respond(sse([chunk({ role: "assistant" }, "gpt-4o"), chunk({ content: "hello" }), chunk({}, null, "stop"), "[DONE]"]), { stream: true, split: true });
+    const labelled = await request({ format: FORMATS.CLAUDE, stream: true, providerPrefix: "relayfast" });
+    expect(labelled.response.headers.get("x-9router-provider")).toBe("relayfast");
+    // У message_start провайдер живёт в message (как и сегодня через responseEnvelope).
+    const envelopes = frames(await labelled.response.text())
+      .filter(e => e.type === "message_start" || e.type === "message_delta")
+      .map(e => e.type === "message_start" ? e.message : e);
+    expect(envelopes.length).toBeGreaterThan(0);
+    for (const envelope of envelopes) expect(envelope).toMatchObject({ provider: "relayfast" });
+
+    respond(sse([chunk({ role: "assistant" }, "gpt-4o"), chunk({ content: "hello" }), chunk({}, null, "stop"), "[DONE]"]), { stream: true, split: true });
+    const plain = await request({ format: FORMATS.CLAUDE, stream: true });
+    const plainEnvelopes = frames(await plain.response.text())
+      .filter(e => e.type === "message_start" || e.type === "message_delta")
+      .map(e => e.type === "message_start" ? e.message : e);
+    for (const envelope of plainEnvelopes) expect(envelope).toMatchObject({ provider: "openai-compatible-primary" });
+  });
+  it("exposes the node prefix in the JSON body and provider header", async () => {
+    respond(completion("gpt-4o"));
+    const result = await request({ providerPrefix: "relayfast" });
+    const body = await result.response.json();
+    expect(body).toMatchObject({ provider: "relayfast", model: "gpt-4o" });
+    expect(result.response.headers.get("x-9router-provider")).toBe("relayfast");
+  });
+  it("falls back to models.dev pricing with an explicit source", async () => {
+    // createPriceResolver отдаёт СИНХРОННЫЙ резоллер-снимок (контракт Phase 1).
+    createPriceResolver.mockResolvedValueOnce(() => ({ pricing: { input: 0.5, output: 2 }, source: "models.dev" }));
+    const tail = chunk({}, "gpt-4o", "stop");
+    delete tail.usage;
+    respond(sse([chunk({ content: "hello" }, "gpt-4o"), tail, "[DONE]"]), { stream: true });
+    const result = await request({ stream: true });
+    const events = frames(await result.response.text());
+    const terminal = events.findLast(event => event.usage);
+    expect(terminal.usage.estimated).toBe(true);
+    expect(terminal.usage.cost_details).toMatchObject({ source: "models.dev", estimated: true });
+    const billable = { prompt_tokens: terminal.usage.prompt_tokens - 2000, completion_tokens: terminal.usage.completion_tokens };
+    expect(terminal.usage.cost).toBeCloseTo(billable.prompt_tokens * 0.5 / 1e6 + billable.completion_tokens * 2 / 1e6, 12);
+  });
+  it("keeps source pricing when the resolver has an owned rate", async () => {
+    const tail = chunk({}, "gpt-4o", "stop");
+    delete tail.usage;
+    respond(sse([chunk({ content: "hello" }, "gpt-4o"), tail, "[DONE]"]), { stream: true });
+    const result = await request({ stream: true });
+    const events = frames(await result.response.text());
+    const terminal = events.findLast(event => event.usage);
+    expect(terminal.usage.cost_details.source).toBe("pricing");
+    expect(terminal.usage.estimated).toBe(true);
+  });
+  it("logs the estimated cost for a trailer-less stream", async () => {
+    const { saveRequestUsage } = await import("@/lib/usageDb.js");
+    saveRequestUsage.mockClear();
+    const tail = chunk({}, "gpt-4o", "stop");
+    delete tail.usage;
+    respond(sse([chunk({ content: "hello" }, "gpt-4o"), tail, "[DONE]"]), { stream: true });
+    const result = await request({ stream: true });
+    await result.response.text();
+    expect(saveRequestUsage).toHaveBeenCalledTimes(1);
+    const tokens = saveRequestUsage.mock.calls[0][0].tokens;
+    expect(typeof tokens.cost).toBe("number");
+    expect(tokens.cost).toBeGreaterThan(0);
+    expect(tokens.cost_details).toMatchObject({ source: "pricing", estimated: true });
   });
   it("keeps cache, reasoning details and the provider bill through forced Responses SSE-to-JSON", async () => {
     respond(sse([

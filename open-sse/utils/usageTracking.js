@@ -56,6 +56,29 @@ export function addBufferToUsage(usage) {
   return result;
 }
 
+/**
+ * Снимает буфер контекста (BUFFER_TOKENS), который addBufferToUsage() добавил
+ * к НАШЕЙ оценке (estimateUsage). Возвращает копию. Применяется только к
+ * объектам с estimated === true; иначе — копия без изменений. Вложенные
+ * объекты (prompt_tokens_details и т.п.) не трогаются, отсутствующие поля
+ * не создаются, счётчики не уходят ниже нуля.
+ * @param {object} usage - Usage object (any format)
+ * @returns {object} Copy of usage without the context buffer
+ */
+export function stripContextBuffer(usage) {
+  if (!usage || typeof usage !== "object" || Array.isArray(usage)) return usage;
+
+  const result = { ...usage };
+  if (usage.estimated !== true) return result;
+
+  for (const field of ["input_tokens", "prompt_tokens", "total_tokens"]) {
+    if (typeof result[field] === "number") {
+      result[field] = Math.max(0, result[field] - BUFFER_TOKENS);
+    }
+  }
+  return result;
+}
+
 export function filterUsageForFormat(usage, targetFormat) {
   if (!usage || typeof usage !== "object") return usage;
 

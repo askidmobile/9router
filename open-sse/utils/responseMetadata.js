@@ -4,10 +4,21 @@ import { MODEL_FALLBACK, RESPONSES_ITEM } from "../translator/schema/index.js";
 import { RESPONSE_METADATA_HEADERS } from "../config/responseMetadata.js";
 import { PROVIDERS } from "../config/providers.js";
 import { getPricingForModel } from "../providers/pricing.js";
-import { extractUsage, mergeUsage } from "./usageTracking.js";
+import { extractUsage, mergeUsage, hasValidUsage, stripContextBuffer } from "./usageTracking.js";
 import { calculateResponseCost } from "./responseCost.js";
 
 const modelId = (value) => typeof value === "string" && value.trim() && value !== MODEL_FALLBACK ? value : null;
+
+// resolvePricing может вернуть Rates (как раньше), снимок Phase 1
+// { pricing, source } или null/undefined — приводим к одному виду.
+const toRate = value => {
+  if (!value || typeof value !== "object") return null;
+  if ("pricing" in value || "source" in value) {
+    if (!value.pricing) return null;
+    return { pricing: value.pricing, source: value.source === "models.dev" ? "models.dev" : "pricing" };
+  }
+  return { pricing: value, source: "pricing" };
+};
 
 function responseEnvelope(payload) {
   // Translators may wrap SSE events as { event, data }. Only visit protocol
@@ -17,7 +28,7 @@ function responseEnvelope(payload) {
 }
 
 /** Per-attempt identity: observe raw upstream data before lossy translation. */
-export function createResponseMetadata({ provider, model, translatedBody, finalBody, resolvePricing = id => getPricingForModel(provider, id) } = {}) {
+export function createResponseMetadata({ provider, model, translatedBody, finalBody, resolvePricing = id => getPricingForModel(provider, id), providerLabel = null, estimateCost = false } = {}) {
   const alias = PROVIDER_ID_TO_ALIAS[provider] || provider;
   const internalModelPrefixes = PROVIDERS[provider]?.quirks?.internalModelPrefixes || [];
   const unlabelledCostCurrency = PROVIDERS[provider]?.quirks?.unlabelledCostCurrency;
@@ -27,19 +38,38 @@ export function createResponseMetadata({ provider, model, translatedBody, finalB
   // namespaces), even when upstream reports a paid vendor's model revision.
   const pricingModel = model ? stripThinkingSuffix(model) : actualModel;
   let rawUsage = null;
-  // A mixed-currency provider's charge and provider-wide price table cannot
-  // establish the USD cost of a call made with an unknown key currency.
-  const cost = () => unlabelledCostCurrency ? calculateResponseCost()
-    : calculateResponseCost(rawUsage, resolvePricing(pricingModel) || resolvePricing(actualModel));
+  // Приоритет цены: своя/статическая цена по любому из двух id (настроенная
+  // модель или модель, названная апстримом), и только затем резервная models.dev.
+  const resolveRate = () => {
+    const ids = [...new Set([pricingModel, actualModel].filter(id => modelId(id)))];
+    const tiers = ids.map(id => toRate(resolvePricing(id)));
+    return tiers.find(rate => rate?.pricing && rate.source !== "models.dev")
+      || tiers.find(rate => rate?.pricing) || null;
+  };
+  // Пригодный сырой usage или явный счёт апстрима (конечный неотрицательный,
+  // включая cost: 0).
+  const rawValid = () => !!rawUsage && (hasValidUsage(rawUsage)
+    || (Number.isFinite(rawUsage.cost) && rawUsage.cost >= 0));
+  const cost = usageForEstimate => {
+    if (unlabelledCostCurrency) return calculateResponseCost();
+    const rate = resolveRate();
+    // Оценка подменяет сырой usage только по opt-in и только нашу (estimated);
+    // иначе прежнее правило — сырой usage как есть: нулевые заглушки дают 0,
+    // кэш-токены тарифицируются и при нулевых input/output.
+    const base = rawValid() ? rawUsage
+      : estimateCost && usageForEstimate?.estimated === true ? stripContextBuffer(usageForEstimate)
+      : rawUsage;
+    return calculateResponseCost(base, rate?.pricing, { source: rate?.source });
+  };
   const assignCost = envelope => {
     const usage = envelope.usage || envelope.usageMetadata;
     // Estimated client counters still need an explicit unavailable price when
     // upstream sent no usage. Non-token units (e.g. credits) stay untouched.
-    if (usage && (extractUsage({ usage }) || usage.input_tokens !== undefined || rawUsage?.cost !== undefined)) Object.assign(usage, cost());
+    if (usage && (extractUsage({ usage }) || usage.input_tokens !== undefined || rawUsage?.cost !== undefined)) Object.assign(usage, cost(usage));
   };
 
   const assignIdentity = (envelope) => {
-    envelope.provider = provider;
+    envelope.provider = providerLabel || provider;
     envelope.model = actualModel || null;
     assignCost(envelope);
     return envelope;
@@ -88,7 +118,7 @@ export function createResponseMetadata({ provider, model, translatedBody, finalB
     headers(existing) {
       const headers = new Headers(existing);
       const exposed = new Set((headers.get("Access-Control-Expose-Headers") || "").split(",").map(value => value.trim()).filter(Boolean));
-      for (const [key, value] of Object.entries({ provider, model: actualModel, cost: rawUsage ? cost().cost : null })) {
+      for (const [key, value] of Object.entries({ provider: providerLabel || provider, model: actualModel, cost: rawUsage ? cost().cost : null })) {
         if (value === null || value === undefined || value === "") continue;
         // Model IDs are normally ASCII. Encode unusual IDs instead of letting
         // non-ByteString characters or control bytes break an otherwise valid response.
@@ -103,14 +133,25 @@ export function createResponseMetadata({ provider, model, translatedBody, finalB
 
 /** Resolve saved prices before streaming starts; accounting itself stays synchronous. */
 export async function prepareResponseMetadata(options) {
-  let prices = {};
+  let resolvePricing;
   try {
-    const { getPricing } = await import("@/lib/db/repos/pricingRepo.js");
-    prices = await getPricing();
-  } catch { /* Standalone engine/tests can use the static catalog. */ }
-  const alias = PROVIDER_ID_TO_ALIAS[options.provider] || options.provider;
-  return createResponseMetadata({ ...options, resolvePricing: id => prices[options.provider]?.[id]
-    || prices[alias]?.[id] || getPricingForModel(options.provider, id) });
+    const mod = await import("@/lib/db/repos/pricingRepo.js");
+    if (typeof mod.createPriceResolver === "function") {
+      // Снимок цен приложения до старта потока: свой тариф → статика → models.dev.
+      const resolver = await mod.createPriceResolver();
+      resolvePricing = id => resolver(options.provider, id);
+    } else {
+      // Standalone-движок и моки с явным списком экспортов ({ getPricing }).
+      const prices = await mod.getPricing();
+      const alias = PROVIDER_ID_TO_ALIAS[options.provider] || options.provider;
+      resolvePricing = id => prices[options.provider]?.[id]
+        || prices[alias]?.[id] || getPricingForModel(options.provider, id);
+    }
+  } catch {
+    // Standalone engine/tests can use the static catalog.
+    resolvePricing = id => getPricingForModel(options.provider, id);
+  }
+  return createResponseMetadata({ ...options, resolvePricing });
 }
 
 // Native media streams do not pass through the chat translators. Preserve SSE

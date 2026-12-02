@@ -45,6 +45,9 @@ function toResponsesUsage(usage) {
   const reasoningTokens = [usage.output_tokens_details?.reasoning_tokens, usage.completion_tokens_details?.reasoning_tokens].find(Number.isInteger);
   if (Number.isInteger(cachedTokens)) responseUsage.input_tokens_details = { cached_tokens: cachedTokens };
   if (Number.isInteger(reasoningTokens)) responseUsage.output_tokens_details = { reasoning_tokens: reasoningTokens };
+  // Наша оценка токенов (loop guard / финализация) сохраняет пометку, чтобы
+  // responseMetadata посчитал по ней стоимость без буфера контекста.
+  if (usage.estimated === true) responseUsage.estimated = true;
 
   return responseUsage;
 }

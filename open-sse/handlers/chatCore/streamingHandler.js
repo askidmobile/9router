@@ -50,7 +50,7 @@ function buildTransformStream({ provider, sourceFormat, targetFormat, userAgent,
 /**
  * Handle streaming response — pipe provider SSE through transform stream to client.
  */
-export async function handleStreamingResponse({ providerResponse, provider, model, sourceFormat, targetFormat, userAgent, body, stream, translatedBody, finalBody, requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess, reqLogger, toolNameMap, customToolNames, toolNamespaces, streamController, onStreamComplete, streamDetailId, pxpipe, reqTag, log, credentials, trackDone }) {
+export async function handleStreamingResponse({ providerResponse, provider, model, sourceFormat, targetFormat, userAgent, body, stream, translatedBody, finalBody, requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess, reqLogger, toolNameMap, customToolNames, toolNamespaces, streamController, onStreamComplete, streamDetailId, pxpipe, reqTag, log, credentials, trackDone, providerLabel }) {
   if (onRequestSuccess) {
     Promise.resolve()
       .then(onRequestSuccess)
@@ -86,8 +86,10 @@ export async function handleStreamingResponse({ providerResponse, provider, mode
     };
   }
 
-  const responseMetadata = await prepareResponseMetadata({ provider, model, translatedBody, finalBody });
-  const completeWithCost = (content, usage, ttft, streamMetrics) => onStreamComplete?.(content, usage ? { ...usage, ...responseMetadata.cost() } : usage, ttft, streamMetrics);
+  const responseMetadata = await prepareResponseMetadata({ provider, model, translatedBody, finalBody, providerLabel, estimateCost: true });
+  // Журнал без трейлера получает оценочную стоимость вместо null/0; счётчики
+  // usage, provider, apiKey, connectionId, endpoint не меняются.
+  const completeWithCost = (content, usage, ttft, streamMetrics) => onStreamComplete?.(content, usage ? { ...usage, ...responseMetadata.cost(usage) } : usage, ttft, streamMetrics);
 
   // Репитишн-коллапс: transform уже закрыл клиентский поток терминальным
   // кадром и вызвал terminate(). Остаётся отменить чтение апстрима — у части

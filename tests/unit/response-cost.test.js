@@ -23,4 +23,16 @@ describe('response cost accounting', () => {
     expect(calculateResponseCost({ prompt_tokens: 20, completion_tokens: 10 }, { input: 0, output: 0 }).cost).toBe(0);
     expect(calculateResponseCost({ prompt_tokens: -10, completion_tokens: 3 }, pricing).cost).toBeNull();
   });
+  it('carries the pricing source into cost_details', () => {
+    const usage = { prompt_tokens: 20, completion_tokens: 10 };
+    expect(calculateResponseCost(usage, pricing, { source: 'models.dev' }).cost_details.source).toBe('models.dev');
+    expect(calculateResponseCost(usage, pricing, { source: 'pricing' }).cost_details.source).toBe('pricing');
+    expect(calculateResponseCost(usage, pricing, { source: 'nonsense' }).cost_details.source).toBe('pricing');
+    expect(calculateResponseCost(usage, pricing).cost_details.source).toBe('pricing');
+  });
+  it('ignores the source parameter when the upstream sent its own cost', () => {
+    const r = calculateResponseCost({ cost: 0.5 }, pricing, { source: 'models.dev' });
+    expect(r.cost).toBe(0.5);
+    expect(r.cost_details.source).toBe('provider');
+  });
 });
