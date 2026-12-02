@@ -38,7 +38,6 @@ SMOKE_VOL="$APP-smoke-$RUN"
 NEW_ID=""
 IMAGE_ID=""
 switching=0
-old_moved=0
 
 log() { printf '[%s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 
@@ -77,12 +76,19 @@ ready() {
 # old container is stopped but still exists and the new one has not been accepted yet.
 restore() {
   log "rolling back to the previous container"
-  if [[ $(docker inspect -f '{{.State.Running}}' "$NEXT" 2>/dev/null) == true ]]; then
-    docker stop -t 10 "$NEXT" >/dev/null || return 1
+  # Stop the newcomer by ID, never by name: its name is "$NEXT" before the swap and "$APP" after
+  # it, and a failed `docker inspect` must not read as "already stopped" — a running newcomer
+  # keeps the port and the old container could never start. `docker stop` is a no-op for a
+  # container that is not running; it only fails for a container that is gone (fine) or when
+  # Docker itself is failing (then nothing below would work either — stop here).
+  if [[ -n $NEW_ID ]] && ! docker stop -t 10 "$NEW_ID" >/dev/null 2>&1 \
+      && docker container inspect "$NEW_ID" >/dev/null 2>&1; then
+    log "CRITICAL: could not stop the new container $NEW_ID"
+    return 1
   fi
-  # Only after the old container was actually moved behind "$PREV" does the name "$APP" belong
-  # to the new container. Renaming in the other case would move the OLD container to "$NEXT".
-  if (( old_moved == 1 )); then
+  # Put the names back by facts, not by flags: once the old container sits behind "$PREV", the
+  # name "$APP" belongs to the newcomer (a signal between its rename and the swap included).
+  if docker inspect "$PREV" >/dev/null 2>&1; then
     if docker inspect "$APP" >/dev/null 2>&1; then
       docker rename "$APP" "$NEXT" || return 1
     fi
@@ -208,7 +214,6 @@ switching=1
 log "stopping $APP (grace ${STOP_GRACE}s)"
 docker stop -t "$STOP_GRACE" "$APP" >/dev/null
 docker rename "$APP" "$PREV"
-old_moved=1
 docker rename "$NEXT" "$APP"
 log "starting $APP on $IMAGE"
 docker start "$APP" >/dev/null
