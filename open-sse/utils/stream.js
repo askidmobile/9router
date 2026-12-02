@@ -127,6 +127,20 @@ export function createSSEStream(options = {}) {
   let finalized = false;
   let completionFlushTimer = null;
 
+  // FR-010: OpenAI-compatible upstreams deliver usage in a separate trailer
+  // frame ({"choices":[],"usage":{...}}) AFTER the finish frame. For the
+  // openai->claude pair the finish frame translates into the client terminal
+  // immediately, so the trailer arrives too late. Hold ONLY the finish marker
+  // briefly; the frame's payload (text/reasoning/tool-call fragments) still
+  // goes out right away. All other format pairs and passthrough are untouched.
+  const holdsUsageTrailer = mode === STREAM_MODE.TRANSLATE
+    && targetFormat === FORMATS.OPENAI && sourceFormat === FORMATS.CLAUDE;
+  let holdFrame = null;       // held parsed finish frame
+  let holdController = null;
+  let holdTimer = null;
+  let clientTerminalSent = false;
+  let clientClosed = false;   // timer fired and terminated the stream
+
   // Гард репитишн-коллапса. Работает только в translate-режиме и только когда
   // форматы провайдера и клиента различаются: passthrough отдаёт кадры как есть,
   // а для same-format ответа у нас нет машины событий, чтобы закрыть его
@@ -145,6 +159,7 @@ export function createSSEStream(options = {}) {
   // closes right after the terminal event cancels the reader, and flush() never runs.
   const finalizeStream = () => {
     if (completionFlushTimer) { clearTimeout(completionFlushTimer); completionFlushTimer = null; }
+    dropHold();
     if (finalized) return;
     finalized = true;
     if (trackDone) trackDone();
@@ -153,7 +168,9 @@ export function createSSEStream(options = {}) {
     const isPassthrough = mode === STREAM_MODE.PASSTHROUGH;
     let finalUsage = isPassthrough ? usage : state?.usage;
 
-    if (!hasValidUsage(finalUsage) && totalContentLength > 0) {
+    // A released held terminal counts even without text (a tool-only answer):
+    // the request did consume prompt tokens.
+    if (!hasValidUsage(finalUsage) && (totalContentLength > 0 || clientTerminalSent)) {
       finalUsage = estimateUsage(body, totalContentLength, isPassthrough ? FORMATS.OPENAI : sourceFormat);
       if (isPassthrough) usage = finalUsage; else state.usage = finalUsage;
     }
@@ -182,6 +199,98 @@ export function createSSEStream(options = {}) {
       reqLogger?.appendConvertedChunk?.(output);
       controller.enqueue(sharedEncoder.encode(output));
       sseEmittedCount++;
+    }
+    finalizeStream();
+  };
+
+  // Drop the held finish frame without emitting (stream cut, client cancel).
+  const dropHold = () => {
+    if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+    holdFrame = null;
+    holdController = null;
+  };
+
+  // Single emit path for translated frames: the regular transform loop and
+  // releaseHold both go through here (no duplicated loop). Usage handling is
+  // the pre-existing one, so a released terminal is shaped exactly like a
+  // finish frame that carried its usage: valid usage gets the client context
+  // buffer, missing or zero-stub usage gets the estimate.
+  //   only: "payload"  — everything except message_delta / message_stop (start of
+  //                      the hold: tool blocks close, buffered arguments go out);
+  //         "terminal" — only message_delta / message_stop (the release).
+  //   forceEstimate — inject the estimate even when no text was seen (tool-only).
+  const isClientTerminalItem = (item) => item.type === "message_delta" || item.type === "message_stop";
+  const translateAndEmit = (chunk, controller, { only = null, forceEstimate = false } = {}) => {
+    const translated = translateResponse(targetFormat, sourceFormat, chunk, state);
+    // Native Claude/Responses/Ollama clients close on their terminal event
+    // without waiting for EOF. The translator has now merged final usage.
+    if (chunk?.type === "message_stop" ||
+        (chunk?.type === "message_delta" && chunk.delta?.stop_reason && sourceFormat !== FORMATS.CLAUDE) ||
+        (targetFormat === FORMATS.OPENAI_RESPONSES && openAIResponsesTerminalSeen) ||
+        (targetFormat === FORMATS.OLLAMA && chunk?.done)) finalizeStream();
+
+    // Log OpenAI intermediate chunks (if available)
+    if (translated?._openaiIntermediate) {
+      for (const item of translated._openaiIntermediate) {
+        const openaiOutput = formatSSE(item, FORMATS.OPENAI);
+        reqLogger?.appendOpenAIChunk?.(openaiOutput);
+      }
+    }
+
+    if (translated?.length > 0) {
+      for (const item of translated) {
+        if (item === null || item === undefined) continue;
+        if (only === "terminal" && !isClientTerminalItem(item)) continue;
+        if (only === "payload" && isClientTerminalItem(item)) continue;
+        // Filter empty chunks
+        if (!hasValuableContent(item, sourceFormat)) {
+          continue; // Skip this empty chunk
+        }
+
+        // Inject estimated usage if finish chunk has no valid usage
+        const isFinishChunk = item.type === "message_delta" || item.choices?.[0]?.finish_reason;
+        if (state.finishReason && isFinishChunk && !hasValidUsage(item.usage) && (totalContentLength > 0 || forceEstimate)) {
+          const estimated = estimateUsage(body, totalContentLength, sourceFormat);
+          item.usage = filterUsageForFormat(estimated, sourceFormat); // Filter + already has buffer
+          state.usage = estimated;
+        } else if (state.finishReason && isFinishChunk && state.usage) {
+          // Add buffer and filter usage for client (but keep original in state.usage for logging)
+          const buffered = addBufferToUsage(state.usage);
+          item.usage = filterUsageForFormat(buffered, sourceFormat);
+        }
+
+        const output = formatSSE(responseMetadata.apply(item), sourceFormat);
+        if (item.choices?.some(choice => choice.finish_reason != null)) openAIChatFinishSeen = true;
+        reqLogger?.appendConvertedChunk?.(output);
+        controller.enqueue(sharedEncoder.encode(output));
+        sseEmittedCount++;
+      }
+    }
+  };
+
+  // The only way a held finish frame is released. The frame payload already
+  // went out when the hold started, so the marker is replayed with an empty
+  // delta (otherwise the content would duplicate). Finalize here — combo
+  // inspectors cancel the reader as soon as they see message_stop, before
+  // [DONE]; without this the usage journal and onStreamComplete are lost.
+  const releaseHold = (reason, controller) => {
+    if (!holdFrame) return;
+    const held = holdFrame;
+    dropHold();
+    clientTerminalSent = true;
+    const rawUsage = reason === "usage" ? state.usage : null;
+    const choice = { ...held.choices[0], delta: {} };
+    const frame = reason === "usage"
+      ? { ...held, choices: [choice], usage: filterUsageForFormat(state.usage, FORMATS.OPENAI) }
+      : { ...held, choices: [choice] };
+    try {
+      // Only the terminal pair: the translator's finish block would replay the
+      // tool-call blocks that already went out when the hold started.
+      translateAndEmit(frame, controller, { only: "terminal", forceEstimate: true });
+    } finally {
+      // The translator overwrote state.usage with the Claude-shaped terminal
+      // usage — restore the raw upstream tokens for the journal and callback.
+      if (reason === "usage" && rawUsage) state.usage = rawUsage;
     }
     finalizeStream();
   };
@@ -232,6 +341,7 @@ export function createSSEStream(options = {}) {
   // отменяет чтение апстрима. Ошибку бросать нельзя: она сбрасывает очередь
   // readable и клиент теряет уже поставленный терминальный кадр.
   const cutRepetitionStream = (controller, hit) => {
+    dropHold(); // release the held finish marker silently, if any
     if (!hasValidUsage(state?.usage) && totalContentLength > 0) {
       // Оценка нужна ДО сборки кадра: response.completed уходит с usage, по
       // которому Codex считает окно контекста и решает про автокомпакт.
@@ -256,6 +366,7 @@ export function createSSEStream(options = {}) {
 
   return new TransformStream({
     transform(chunk, controller) {
+      if (clientClosed) return; // timer already terminated the stream for the client
       if (!ttftAt) ttftAt = Date.now();
       const text = decoder.decode(chunk, { stream: true });
       buffer += text;
@@ -518,9 +629,19 @@ export function createSSEStream(options = {}) {
           }
           streamDoneSent = true;
           if (keepsOpenAIResponsesFormat) openAIResponsesDoneSent = true;
+          // FR-010: [DONE] closes the trailer wait window — the held terminal
+          // goes out now (with real usage if the trailer made it in time).
+          if (holdsUsageTrailer) releaseHold("done", controller);
           finalizeStream();
           continue;
         }
+
+        // FR-010: the terminal is already with the client (a released hold, or a
+        // finish that carried its usage). Later frames — a repeated finish, a
+        // late trailer, stray deltas — must not produce a second terminal or a
+        // loop-guard cut. [DONE] above still finalizes: a client may cancel right
+        // at message_stop, before the sentinel is read.
+        if (holdsUsageTrailer && clientTerminalSent) continue;
 
         // Visible assistant text of this frame, in any source format. Fed to the
         // repetition guard below; thinking and tool-call arguments are excluded
@@ -595,6 +716,56 @@ export function createSSEStream(options = {}) {
         observeUsage(extracted);
         if (extracted) state.usage = mergeUsage(state.usage, extracted); // Keep original usage for logging
 
+        // FR-010: hold the terminal pair while waiting for a usage trailer
+        // (openai->claude only). Order is unchanged: this runs after
+        // mergeUsage and before the translation below.
+        if (holdsUsageTrailer) {
+          if (holdFrame) {
+            if (extracted) {
+              // Trailer arrived: release the terminal with real usage. The
+              // trailer itself still translates to null (no choices[0]).
+              releaseHold("usage", controller);
+              continue;
+            }
+            if (parsed.error) {
+              // Upstream error inside the hold window: release the terminal
+              // with the estimate first. The error frame itself is dropped by
+              // the translator below — a completed answer must not turn into
+              // a client error or a combo failover.
+              releaseHold("error", controller);
+            } else if (parsed.choices?.[0]?.finish_reason) {
+              continue; // repeated finish while holding: one terminal only
+            }
+          } else if (parsed.choices?.[0]?.finish_reason && !extracted && !hasValidUsage(state.usage)) {
+            // Hold ONLY the terminal pair (message_delta / message_stop). The
+            // rest of the finish frame — closing blocks, buffered tool-call
+            // arguments — goes out right away.
+            holdFrame = parsed;
+            holdController = controller;
+            if (!holdTimer) {
+              holdTimer = setTimeout(() => {
+                holdTimer = null;
+                if (!holdFrame) return;
+                clientClosed = true;
+                const ctl = holdController;
+                try { releaseHold("timer", ctl); } catch { /* readable already closed */ }
+                // Same shutdown shape as cutRepetitionStream: terminate closes
+                // the readable cleanly and the pipe cascade cancels the
+                // upstream, so a stalled upstream does not hold a combo slot.
+                if (typeof ctl?.terminate === "function") {
+                  try { ctl.terminate(); } catch { /* stream already closed/broken */ }
+                }
+              }, PENDING_COMPLETION_FLUSH_MS);
+              holdTimer.unref?.();
+            }
+            translateAndEmit(parsed, controller, { only: "payload" });
+            continue;
+          } else if (parsed.choices?.[0]?.finish_reason) {
+            // A finish that carried its usage goes out immediately, as before.
+            clientTerminalSent = true;
+          }
+        }
+
         // Responses same-format passthrough: re-emit with original event framing
         if (keepsOpenAIResponsesFormat && openAIResponsesEventName) {
           const output = formatSSE(responseMetadata.apply({ event: openAIResponsesEventName, data: parsed }), sourceFormat);
@@ -609,50 +780,9 @@ export function createSSEStream(options = {}) {
 
         currentOpenAIResponsesEvent = null;
 
-        // Translate: targetFormat -> openai -> sourceFormat
-        const translated = translateResponse(targetFormat, sourceFormat, parsed, state);
-        // Native Claude/Responses/Ollama clients close on their terminal event
-        // without waiting for EOF. The translator has now merged final usage.
-        if (parsed.type === "message_stop" ||
-            (parsed.type === "message_delta" && parsed.delta?.stop_reason && sourceFormat !== FORMATS.CLAUDE) ||
-            (isOpenAIResponsesStream && openAIResponsesTerminalSeen) ||
-            (targetFormat === FORMATS.OLLAMA && parsed.done)) finalizeStream();
-
-        // Log OpenAI intermediate chunks (if available)
-        if (translated?._openaiIntermediate) {
-          for (const item of translated._openaiIntermediate) {
-            const openaiOutput = formatSSE(item, FORMATS.OPENAI);
-            reqLogger?.appendOpenAIChunk?.(openaiOutput);
-          }
-        }
-
-        if (translated?.length > 0) {
-          for (const item of translated) {
-            if (item === null || item === undefined) continue;
-            // Filter empty chunks
-            if (!hasValuableContent(item, sourceFormat)) {
-              continue; // Skip this empty chunk
-            }
-
-            // Inject estimated usage if finish chunk has no valid usage
-            const isFinishChunk = item.type === "message_delta" || item.choices?.[0]?.finish_reason;
-            if (state.finishReason && isFinishChunk && !hasValidUsage(item.usage) && totalContentLength > 0) {
-              const estimated = estimateUsage(body, totalContentLength, sourceFormat);
-              item.usage = filterUsageForFormat(estimated, sourceFormat); // Filter + already has buffer
-              state.usage = estimated;
-            } else if (state.finishReason && isFinishChunk && state.usage) {
-              // Add buffer and filter usage for client (but keep original in state.usage for logging)
-              const buffered = addBufferToUsage(state.usage);
-              item.usage = filterUsageForFormat(buffered, sourceFormat);
-            }
-
-            const output = formatSSE(responseMetadata.apply(item), sourceFormat);
-            if (item.choices?.some(choice => choice.finish_reason != null)) openAIChatFinishSeen = true;
-            reqLogger?.appendConvertedChunk?.(output);
-            controller.enqueue(sharedEncoder.encode(output));
-            sseEmittedCount++;
-          }
-        }
+        // Translate: targetFormat -> openai -> sourceFormat, then emit through
+        // the shared path (releaseHold uses the same one).
+        translateAndEmit(parsed, controller);
 
         // The completion deferral can outlive the upstream: a broken chat upstream
         // may stall after finish_reason with no usage trailer and no [DONE], holding
@@ -672,6 +802,9 @@ export function createSSEStream(options = {}) {
       const evtSummary = Object.entries(eventTypeCounts).map(([k, v]) => `${k}=${v}`).join(",") || "none";
       dbg("SSE", `flush | provider=${provider} | model=${model} | recvLines=${sseLineCount} | emitted=${sseEmittedCount} | events=[${evtSummary}]`);
       try {
+        // The timer already terminated the stream for the client: no more
+        // client bytes from here, only the journal/callback finalization.
+        if (clientClosed) { finalizeStream(); return; }
         const remaining = decoder.decode();
         if (remaining) buffer += remaining;
 
@@ -724,6 +857,11 @@ export function createSSEStream(options = {}) {
           // but it is the real final chunk — it holds finish_reason and the token
           // counts — so it has to go through.
           const isDoneSentinel = parsed?.done && targetFormat !== FORMATS.OLLAMA;
+          // FR-010: a repeated finish frame in the tail must not become a second
+          // terminal — the held one is released right below, a released one is
+          // already with the client. Its usage, if any, is merged just below.
+          const repeatedFinish = holdsUsageTrailer && !!parsed?.choices?.[0]?.finish_reason
+            && (!!holdFrame || clientTerminalSent);
           if (parsed && !isDoneSentinel) {
             responseMetadata.observe(parsed);
             // Same accumulation the transform loop does, so finalizeStream() can
@@ -732,26 +870,33 @@ export function createSSEStream(options = {}) {
             observeUsage(extracted);
             if (extracted) state.usage = mergeUsage(state.usage, extracted);
 
-            const translated = translateResponse(targetFormat, sourceFormat, parsed, state);
+            if (!repeatedFinish) {
+              const translated = translateResponse(targetFormat, sourceFormat, parsed, state);
 
-            if (translated?._openaiIntermediate) {
-              for (const item of translated._openaiIntermediate) {
-                const openaiOutput = formatSSE(item, FORMATS.OPENAI);
-                reqLogger?.appendOpenAIChunk?.(openaiOutput);
+              if (translated?._openaiIntermediate) {
+                for (const item of translated._openaiIntermediate) {
+                  const openaiOutput = formatSSE(item, FORMATS.OPENAI);
+                  reqLogger?.appendOpenAIChunk?.(openaiOutput);
+                }
               }
-            }
 
-            if (translated?.length > 0) {
-              for (const item of translated) {
-                if (item === null || item === undefined) continue;
-                const output = formatSSE(responseMetadata.apply(item), sourceFormat);
-                if (item.choices?.some(choice => choice.finish_reason != null)) openAIChatFinishSeen = true;
-                reqLogger?.appendConvertedChunk?.(output);
-                controller.enqueue(sharedEncoder.encode(output));
+              if (translated?.length > 0) {
+                for (const item of translated) {
+                  if (item === null || item === undefined) continue;
+                  const output = formatSSE(responseMetadata.apply(item), sourceFormat);
+                  if (item.choices?.some(choice => choice.finish_reason != null)) openAIChatFinishSeen = true;
+                  reqLogger?.appendConvertedChunk?.(output);
+                  controller.enqueue(sharedEncoder.encode(output));
+                }
               }
             }
           }
         }
+
+        // FR-010: EOF closes the trailer wait window. A tail frame without the
+        // final newline (a trailer) was merged into state.usage above, so the
+        // terminal carries real usage; otherwise the estimate, exactly as before.
+        if (holdsUsageTrailer) releaseHold(hasValidUsage(state.usage) ? "usage" : "eof", controller);
 
         const flushed = translateResponse(targetFormat, sourceFormat, null, state);
 
@@ -803,6 +948,13 @@ export function createSSEStream(options = {}) {
         console.log("Error in flush:", error);
         finalizeStream();
       }
+    },
+
+    // Client cancelled in the hold window (createDisconnectAwareStream calls
+    // reader.cancel()): disarm the hold timer, drop the held frame. Matches
+    // the pre-fix behavior of not finalizing on cancel.
+    cancel() {
+      dropHold();
     }
   });
 }

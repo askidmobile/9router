@@ -26,7 +26,7 @@ export function isFailedComboCompletion(json) {
   return inspect(json);
 }
 
-function createInspector({ ndjson, maxBufferedBytes }) {
+function createInspector({ ndjson, maxBufferedBytes, lateErrorAfterFinish = false }) {
   const decoder = new TextDecoder("utf-8", { fatal: true });
   const encoder = new TextEncoder();
   let pending = "";
@@ -50,7 +50,15 @@ function createInspector({ ndjson, maxBufferedBytes }) {
     if (!json || typeof json !== "object" || Array.isArray(json)) {
       throw new Error("Combo upstream sent malformed completion data");
     }
-    if (isFailedComboCompletion(json)) throw new Error("Combo upstream reported a failed completion");
+    // An error-only frame after a confirmed finish cannot un-complete the answer.
+    // For the pair that holds the finish marker (Claude client ← OpenAI upstream,
+    // see holdsUsageTrailer in utils/stream.js) the frame must reach the translator,
+    // which releases the held terminal; throwing here lost a complete answer and
+    // failed the member. Errors before the finish and inside it still throw.
+    const lateErrorOnly = lateErrorAfterFinish && terminal && !!json.error
+      && json.choices === undefined && json.candidates === undefined
+      && json.response === undefined && !FAILURE_EVENTS.has(json.type);
+    if (isFailedComboCompletion(json) && !lateErrorOnly) throw new Error("Combo upstream reported a failed completion");
     const effective = json.response && typeof json.response === "object" ? json.response : json;
     if (TERMINAL_EVENTS.has(eventType) || TERMINAL_EVENTS.has(json.type)
       || Array.isArray(effective.choices) && effective.choices.some((choice) => choice?.finish_reason != null)
@@ -111,8 +119,12 @@ function createInspector({ ndjson, maxBufferedBytes }) {
  * converts an incomplete stream into apparently successful JSON. Bytes, headers,
  * backpressure and downstream cancellation retain their native stream behavior.
  * Other JSON/binary transports remain the executor/non-stream handler's contract.
+ *
+ * holdFinish: the response translator holds the finish marker for a usage trailer
+ * (Claude client ← OpenAI upstream). An error-only frame that arrives after the
+ * finish is then passed through instead of failing the completion.
  */
-export function validateComboUpstreamResponse(response, { format, maxBufferedBytes = COMBO_HEALTH_CONFIG.maxBufferedBytes } = {}) {
+export function validateComboUpstreamResponse(response, { format, maxBufferedBytes = COMBO_HEALTH_CONFIG.maxBufferedBytes, holdFinish = false } = {}) {
   if (!response?.ok || !response.body) return response;
   const contentType = (response.headers.get("content-type") || "").toLowerCase();
   const sse = contentType.includes("text/event-stream") || !contentType && RESPONSES_FORMATS.has(format);
@@ -121,7 +133,7 @@ export function validateComboUpstreamResponse(response, { format, maxBufferedByt
   );
   // Kiro EventStream, Cursor protobuf and unrelated JSON must not be parsed as SSE.
   if (!sse && !ndjson) return response;
-  const inspector = createInspector({ ndjson, maxBufferedBytes });
+  const inspector = createInspector({ ndjson, maxBufferedBytes, lateErrorAfterFinish: holdFinish });
   const stream = response.body.pipeThrough(new TransformStream({
     transform(bytes, controller) {
       inspector.push(bytes);

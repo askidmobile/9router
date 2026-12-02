@@ -74,6 +74,27 @@ describe("strict real-upstream completion validation for Combo", () => {
       .rejects.toThrow("failed completion");
   });
 
+  // Пара «клиент Claude ← апстрим OpenAI» удерживает маркер завершения за
+  // usage-трейлером (utils/stream.js): кадр ошибки после finish должен дойти до
+  // транслятора, иначе готовый ответ терялся, а член комбо замораживался.
+  it("holdFinish: an error-only frame after the finish reaches the translator untouched", async () => {
+    const chunks = [sse(textDelta), sse(finished), sse({ error: { message: "billing failed", type: "upstream_error" } }), sse("[DONE]")];
+    const result = validateComboUpstreamResponse(responseFromChunks(chunks), { format: FORMATS.OPENAI, holdFinish: true });
+    expect(await result.text()).toBe(chunks.join(""));
+  });
+
+  it("holdFinish: an error before the finish, inside it, or one carrying choices still fails", async () => {
+    const opts = { format: FORMATS.OPENAI, holdFinish: true };
+    await expect(validateComboUpstreamResponse(responseFromChunks([sse({ error: "boom" })]), opts).text())
+      .rejects.toThrow("failed completion");
+    await expect(validateComboUpstreamResponse(responseFromChunks([
+      sse(textDelta), sse({ error: "boom", choices: [{ delta: {}, finish_reason: "error" }] }),
+    ]), opts).text()).rejects.toThrow("failed completion");
+    await expect(validateComboUpstreamResponse(responseFromChunks([
+      sse(textDelta), sse(finished), sse({ error: "boom", choices: [{ delta: {}, finish_reason: "error" }] }),
+    ]), opts).text()).rejects.toThrow("failed completion");
+  });
+
   it("rejects event-only failure and malformed JSON instead of swallowing it", async () => {
     await expect(checked("event: error\n\n").text()).rejects.toThrow("failed completion");
     await expect(checked(sse(textDelta) + "data: {broken}\n\n" + sse("[DONE]")).text()).rejects.toThrow("malformed");

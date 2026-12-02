@@ -473,7 +473,12 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
         toolNameMap = new Map([...(toolNameMap || []), ...renamedToolNames]);
       }
       if (requestPolicy?.strictCompletion && providerResponse.ok) {
-        providerResponse = validateComboUpstreamResponse(providerResponse, { format: providerResponseFormat });
+        providerResponse = validateComboUpstreamResponse(providerResponse, {
+          format: providerResponseFormat,
+          // Транслятор удерживает маркер завершения за usage-трейлером: кадр
+          // ошибки после finish должен дойти до него, а не уронить готовый ответ.
+          holdFinish: sourceFormat === FORMATS.CLAUDE && providerResponseFormat === FORMATS.OPENAI,
+        });
       }
       reqLogger.logTargetRequest(providerUrl, providerHeaders, finalBody);
       throwIfAborted(signal);
@@ -559,7 +564,12 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
               finalBody = retryResult.transformedBody;
               providerResponseFormat = retryResult.responseFormat || targetFormat;
               if (requestPolicy?.strictCompletion) {
-                providerResponse = validateComboUpstreamResponse(providerResponse, { format: providerResponseFormat });
+                providerResponse = validateComboUpstreamResponse(providerResponse, {
+                  format: providerResponseFormat,
+                  // Транслятор удерживает маркер завершения за usage-трейлером: кадр
+                  // ошибки после finish должен дойти до него, а не уронить готовый ответ.
+                  holdFinish: sourceFormat === FORMATS.CLAUDE && providerResponseFormat === FORMATS.OPENAI,
+                });
               }
             }
           } catch { log?.warn?.("TOKEN", `${provider.toUpperCase()} | retry after refresh failed`); }
