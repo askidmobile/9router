@@ -311,6 +311,50 @@ function comboMatchesKinds(combo, kindFilter) {
   return kindFilter.includes(kind);
 }
 
+// Тариф из pricingRepo — конечное неотрицательное число, USD за 1M токенов.
+// Верхняя граница — явный мусор, а не цена (1 USD за токен).
+const isUsdPerMillion = (rate) => typeof rate === "number" && Number.isFinite(rate) && rate >= 0 && rate <= 1e6;
+
+// Формат OpenRouter (спека D-003): строка, USD за токен, без экспоненты.
+// Десятичная точка сдвигается на 6 разрядов влево по 15 значащим цифрам
+// исходного тарифа: toFixed даёт экспоненту на больших числах, двоичный шум
+// на 20 знаках (600 → 0.00059999999999999995) и «0» на мелких ставках.
+// Хвостовые нули срезаются, 0 остаётся "0" («бесплатно», а не «цена неизвестна»).
+const formatTokenRate = (rate) => {
+  if (rate === 0) return "0";
+  const [coeff, expPart] = rate.toPrecision(15).toLowerCase().split("e");
+  const exp = (expPart ? Number(expPart) : 0) - 6;
+  const negative = coeff.startsWith("-");
+  const body = negative ? coeff.slice(1) : coeff;
+  const dot = body.indexOf(".");
+  const decimals = dot === -1 ? 0 : body.length - dot - 1;
+  const allDigits = dot === -1 ? body : body.slice(0, dot) + body.slice(dot + 1);
+  const point = allDigits.length - decimals + exp;
+  const digits = allDigits.replace(/0+$/, "") || "0";
+  let out;
+  if (point <= 0) out = "0." + "0".repeat(-point) + digits;
+  else if (point >= digits.length) out = digits + "0".repeat(point - digits.length);
+  else out = digits.slice(0, point) + "." + digits.slice(point);
+  return (negative ? "-" : "") + out;
+};
+
+// Поля OpenRouter, которые читают клиенты (спека D-003, D-011): кэш-поля
+// считаются ровно как в calculateCostFromTokens (cached ?? input,
+// cache_creation ?? input), иначе цена по каталогу разойдётся с usage.cost.
+// Невалидный входной/выходной тариф — поле pricing не добавляется вовсе
+// (не "0", не null, не "-1").
+const toOpenRouterPricing = (rates) => {
+  if (!isUsdPerMillion(rates?.input) || !isUsdPerMillion(rates.output)) return null;
+  const cacheRead = isUsdPerMillion(rates.cached) ? rates.cached : rates.input;
+  const cacheWrite = isUsdPerMillion(rates.cache_creation) ? rates.cache_creation : rates.input;
+  return {
+    prompt: formatTokenRate(rates.input),
+    completion: formatTokenRate(rates.output),
+    input_cache_read: formatTokenRate(cacheRead),
+    input_cache_write: formatTokenRate(cacheWrite),
+  };
+};
+
 /**
  * Build OpenAI-format models list filtered by service kinds.
  * @param {string[]} kindFilter - List of service kinds to include (e.g. ["llm"], ["webSearch","webFetch"]).
@@ -366,6 +410,20 @@ export async function buildModelsList(kindFilter, options = {}) {
   }
   const isDisabled = (alias, modelId) => Array.isArray(disabledByAlias[alias]) && disabledByAlias[alias].includes(modelId);
 
+  // FR-003: один резолвер цены на запрос — снимок после загрузчиков, до
+  // построения записей. Импорт прямой (не через barrel @/lib/db/index.js):
+  // часть тестов отдаёт barrel частичным моком. Без резолвера записи
+  // строятся как сегодня — поле pricing просто не добавляется.
+  let resolvePrice = null;
+  try {
+    const pricingRepo = await import("@/lib/db/repos/pricingRepo.js");
+    if (typeof pricingRepo.createPriceResolver === "function") {
+      resolvePrice = await pricingRepo.createPriceResolver();
+    }
+  } catch {
+    // Нет доступа к ценам (моки, standalone) — каталог без pricing.
+  }
+
   const activeConnectionByProvider = new Map();
   for (const conn of connections) {
     if (!activeConnectionByProvider.has(conn.provider)) {
@@ -385,6 +443,14 @@ export async function buildModelsList(kindFilter, options = {}) {
   }
 
   const models = [];
+
+  // Цель цены для каждой записи — внутренние ключи, известные в момент
+  // построения (не выведенные из owned_by постфактум). Ключ — id записи;
+  // первая запись выигрывает, как и в дедупе ниже.
+  const priceTargets = new Map();
+  const recordPriceTarget = (entryId, target) => {
+    if (entryId && !priceTargets.has(entryId)) priceTargets.set(entryId, target);
+  };
 
   // Map compatible-node prefixes (combo member prefix) → their UUID
   // providerId, so override keys stored under the providerId resolve when
@@ -493,6 +559,7 @@ export async function buildModelsList(kindFilter, options = {}) {
         entry.capabilities = staticCaps;
         const thinkingLevels = getThinkingLevels(providerId, model.id, staticCaps);
         if (thinkingLevels?.length) entry.thinking_levels = thinkingLevels;
+        recordPriceTarget(entry.id, { providerId, alias, modelId: model.id });
         models.push(entry);
       }
     }
@@ -507,6 +574,7 @@ export async function buildModelsList(kindFilter, options = {}) {
       const modelId = String(customModel.id).trim();
       if (!modelId) continue;
 
+      recordPriceTarget(`${providerAlias}/${modelId}`, { alias: providerAlias, modelId });
       models.push({
         id: `${providerAlias}/${modelId}`,
         object: "model",
@@ -686,6 +754,7 @@ export async function buildModelsList(kindFilter, options = {}) {
           const thinkingLevels = getThinkingLevels(providerId, modelId, caps);
           if (Array.isArray(thinkingLevels) && thinkingLevels.length > 0) model.thinking_levels = thinkingLevels;
         }
+        recordPriceTarget(model.id, { providerId, alias: outputAlias, modelId });
         models.push(model);
       }
 
@@ -778,6 +847,82 @@ export async function buildModelsList(kindFilter, options = {}) {
     if (!model?.id || seenModelIds.has(model.id)) continue;
     seenModelIds.add(model.id);
     dedupedModels.push(model);
+  }
+
+  // FR-003: один enrichment-проход после дедупа — записи с известной ценой
+  // получают pricing в формате OpenRouter. Без чтений БД на запись: резолвер —
+  // снимок на запрос. Комбо — первый по порядку член с ценой (спека D-002),
+  // рекурсивно во вложенных комбо с guard от циклов.
+  if (resolvePrice) {
+    // Первый непустой тариф: сохранённая цена ищется по внутреннему id
+    // (для нод — UUID ноды), затем по алиасу/префиксу записи.
+    const priceForTarget = (target) => {
+      if (!target?.modelId) return null;
+      const providers = target.providerId && target.alias && target.alias !== target.providerId
+        ? [target.providerId, target.alias]
+        : [target.providerId ?? target.alias ?? null];
+      for (const provider of providers) {
+        const hit = resolvePrice(provider, target.modelId);
+        if (hit?.pricing) return hit;
+      }
+      return null;
+    };
+    // "prefix/model": префикс ноды → UUID (первый по списку — тарифы разных
+    // нод не смешиваем); нет в карте — префикс сам выступает провайдером.
+    const priceForSplitId = (fullId) => {
+      const cut = fullId.indexOf("/");
+      if (cut < 0) return priceForTarget({ providerId: null, alias: null, modelId: fullId });
+      const prefix = fullId.slice(0, cut);
+      const nodeIds = prefixToProviderIds.get(prefix);
+      return priceForTarget({
+        providerId: nodeIds?.length ? nodeIds[0] : prefix,
+        alias: prefix,
+        modelId: fullId.slice(cut + 1),
+      });
+    };
+    const comboPricing = (members, seen) => {
+      if (!Array.isArray(members)) return null;
+      for (const member of members) {
+        if (typeof member !== "string" || member.length === 0) continue;
+        if (!member.includes("/")) {
+          // Член без "/": имя вложенного комбо, модельный алиас или голое имя
+          // модели — в том же порядке, как их разрешает чат.
+          if (seen.has(member)) continue;
+          if (comboByName.has(member)) {
+            seen.add(member);
+            const nested = comboPricing(comboByName.get(member)?.models, seen);
+            if (nested) return nested;
+            continue;
+          }
+          const aliasTarget = modelAliases[member];
+          const aliased = typeof aliasTarget === "string" ? priceForSplitId(aliasTarget) : priceForTarget({ modelId: member });
+          if (aliased) return aliased;
+          continue;
+        }
+        const hit = priceForSplitId(member);
+        if (hit) return hit;
+      }
+      return null;
+    };
+    for (const entry of dedupedModels) {
+      let hit = null;
+      // Цель известна в момент построения записи — ей и пользуемся; публичный
+      // owned_by только выводится из префикса (нода с префиксом "combo" —
+      // не комбо).
+      const target = priceTargets.get(entry.id);
+      if (target) {
+        hit = priceForTarget(target);
+      } else if (entry.owned_by === "combo") {
+        hit = comboPricing(comboByName.get(entry.id)?.models, new Set([entry.id]));
+      } else if (entry.owned_by === "alias") {
+        const aliasTarget = modelAliases[entry.id];
+        if (typeof aliasTarget === "string") hit = priceForSplitId(aliasTarget);
+      } else if (entry.id.includes("/")) {
+        hit = priceForSplitId(entry.id);
+      }
+      const pricing = hit ? toOpenRouterPricing(hit.pricing) : null;
+      if (pricing) entry.pricing = pricing;
+    }
   }
 
   let metadata = {};
