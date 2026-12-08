@@ -27,6 +27,7 @@ import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { capabilitiesFromServiceKind, getCapabilitiesForModel, getConservativeComboCapabilities } from "open-sse/providers/capabilities.js";
 import { applyComboCapOverrides } from "@/shared/utils/comboHealth";
 import { getThinkingLevels, getComboThinkingLevels } from "open-sse/providers/thinkingLevels.js";
+import { getAzureDeploymentPool } from "open-sse/providers/azureDeployment.js";
 
 // Qoder shares one live resolver across intl (qoder) and CN (qoder-cn); the
 // credentials carry the provider id so qoderModels picks the right region's
@@ -219,6 +220,7 @@ const MODEL_TYPE_TO_KIND = {
   stt: "stt",
   imageToText: "imageToText",
   video: "video",
+  systemone: "systemone",
 };
 
 function modelKind(model) {
@@ -593,11 +595,17 @@ export async function buildModelsList(kindFilter, options = {}) {
       ).trim();
       const providerModels = PROVIDER_MODELS[staticAlias] || [];
       const selected = selectedModelIds(connections.filter(connection => connection.provider === providerId), [outputAlias, staticAlias, providerId]);
-      const enabledModels = selected ? [...selected] : null;
+      let enabledModels = selected ? [...selected] : null;
+      if (providerId === "azure") {
+        const pooledModels = connections.filter((connection) => connection.provider === providerId)
+          .flatMap((connection) => getAzureDeploymentPool(connection.providerSpecificData));
+        enabledModels = [...(Array.isArray(enabledModels) ? enabledModels : []), ...pooledModels];
+      }
       const hasExplicitEnabledModels =
         Array.isArray(enabledModels);
       const isCompatibleProvider =
         isOpenAICompatibleProvider(providerId) || isAnthropicCompatibleProvider(providerId);
+      const catalogProvider = isCompatibleProvider ? outputAlias : providerId;
 
       // Build kind lookup for static models so we can filter even when only IDs are exposed
       const staticModelKindById = new Map(
@@ -725,7 +733,7 @@ export async function buildModelsList(kindFilter, options = {}) {
           || capsOverrides[`${providerId}|${modelId}`];
         const baseCaps = liveCapabilitiesById.get(modelId)
           || capabilitiesFromServiceKind(customKind || liveKind)
-          || (kind === LLM_KIND ? getCapabilitiesForModel(providerId, modelId) : null);
+          || (kind === LLM_KIND ? getCapabilitiesForModel(providerId, modelId, catalogProvider) : null);
         const caps = { ...(baseCaps || {}), ...(override || {}) };
         if (caps && Object.keys(caps).length > 0) model.capabilities = caps;
         // Token limits under the snake_case names the OpenAI/OpenRouter
@@ -742,7 +750,7 @@ export async function buildModelsList(kindFilter, options = {}) {
           // (often just { tools: true }), so fill the gaps from the static
           // table rather than emitting null and leaving clients to guess.
           if (!Number.isFinite(contextWindow) || !Number.isFinite(maxOutput)) {
-            const fallback = getCapabilitiesForModel(providerId, modelId);
+            const fallback = getCapabilitiesForModel(providerId, modelId, catalogProvider);
             if (!Number.isFinite(contextWindow)) contextWindow = fallback?.contextWindow;
             if (!Number.isFinite(maxOutput)) maxOutput = fallback?.maxOutput;
           }

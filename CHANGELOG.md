@@ -1,5 +1,9 @@
 # Unreleased
 
+- **Мердж upstream v0.5.128**: влит целиком — фильтры RTK для pytest и `go test`, Reconnect для OAuth-подключений, Jev System One в OpenCode Go, пулы деплойментов Azure, отпечаток Claude OAuth по CLI 2.1.337, переработка Antigravity (бюджет 429, готовность стрима по первому событию), переход Codex на другой аккаунт при перегрузке на старте, тарифы Claude по документации (запись кеша на 1 час ×2, длинный контекст Haiku 5.5), GLM-5.4, TLS-кривая `X25519:P-256:P-384` по умолчанию. Сохранены решения форка: порядок цены «своя → статика → models.dev» (ступень models.dev из каталога в `pricingRepo` не перенесена), возможности Command Code из каталога без общего fallback «1M/200k» (объявленный `maxOutput` для Command Code ограничен потолком шлюза 200000 — правка апстрима #5268, перенесённая на нашу архитектуру), наша система таймаутов и классификации сбоев в `base.js` (хук `beforeUpstreamRetry` добавлен и на путь html-interstitial), переписанный `getOllamaUsage`. Наш частичный бэкпорт сохранения имён свойств схемы Gemini заменён полным фиксом апстрима.
+
+- **Квоты — bulk-кнопки**: «Turn off/on Empty» после мерджа уходили на формулу апстрима `calculatePercentage(used, total)`, которая читает vercel-строки «Remaining (USD)» наоборот и помечает рабочий аккаунт исчерпанным. Классификация «unknown / depleted / available» из апстрима сохранена, но критерий исчерпания снова общий с таблицей провайдеров: предикаты `isMoneyQuota` / `isLimitQuota` / `isQuotaEntryDepleted` перенесены в `utils.js`, и `getQuotaAvailability` построена на них. Аккаунты без данных больше не участвуют в массовых действиях.
+
 - **Стоимость и usage в формате OpenRouter**: модели без своей цены (за неделю — 4,9 % запросов, `relayfast/gpt-6.2-sol` и `codebuddy-intl/hy4`) больше не отдают `usage.cost: null` — цена разрешается по цепочке «своя цена → статические таблицы → модальная цена models.dev» (`cost_details.source: "models.dev"`). finish-кадр стрима с нашей оценкой токенов (38,8 % трафика: апстрим присылает usage позже, отдельным трейлером) получает оценочную стоимость без буфера контекста вместо пустой. Каталог `/v1/models` отдаёт `pricing` в форме OpenRouter — строки USD за токен, у комбо цена первого члена с ценой, без цены поле опускается. Для нод `provider` и `X-9Router-Provider` несут префикс ноды (`relayfast`) вместо внутреннего UUID. Клиент в формате Claude на OpenAI-апстриме получает реальный usage и стоимость в финальном `message_delta`: запрос просит `stream_options.include_usage` (только стрим; Mistral, Zed и Bedrock (xAI) его не получают), а маркер завершения удерживается до трейлера не дольше 3 с.
 
 - **Деплой**: автооткат останавливал не тот контейнер — после переименования новый контейнер искался по старому имени, оставался работать с портом, и старый прод не мог стартовать. Теперь новый контейнер останавливается по ID, имена возвращаются по факту. Найдено и исправлено по ходу работы над стоимостью; проверено симуляцией на пяти сценариях отказа.
@@ -33,6 +37,40 @@
 - **Ollama quotas**: use the official API-key authenticated `/api/balance` for monthly included/purchased USD credits and legacy session/weekly remaining percentages and reset dates. Remove the settings-cookie prompt and HTML scraping; coalesce reads with a one-minute cache and respect balance-endpoint Retry-After. Document current plan concurrency separately from the router default.
 
 - **Routing**: pin chat conversations by dialogue prefix and enforce per-account parallel request limits (default 2), editable in Edit Connection. Spill saturated accounts to the next available account and release slots on stream completion, error or cancellation. Local capacity exhaustion does not freeze Combo providers.
+
+# v0.5.128 (2026-12-05)
+
+## Features
+- **RTK**: add pytest and `go test -json` filters that keep failures verbatim (whole FAILURES/ERRORS section, every line of a failed test, package and build errors) while dropping passing output; normalize ANSI/OSC, carriage-return redraws and trailing blanks upstream-style, and exempt Read/read_file/view results so a later Edit still matches the bytes on disk.
+- **Dashboard**: add Reconnect to an OAuth connection — rerun the provider login and write the new tokens onto the same row, keeping id, name, priority, settings and clearing stale errors and locks.
+- **OpenCode Go**: register `jev-1.14` as a System One model and route `/v1/systemone` through the Go lane.
+
+## Fixes
+- **Claude**: keep one device and account uuid per connection — the uuid read from the OAuth profile, cached 12 hours — so a token refresh no longer looks like a new machine, and UA, entrypoint and billing stay identical.
+- **Claude**: add the Claude Code identity line for other clients, keep native tool names unsuffixed, and close empty tool calls with `"{}"`.
+- **Claude**: drop what Anthropic 400s on — forced `tool_choice` with thinking, `top_k`, invalid `top_p` — falling back to `auto` where thinking cannot be disabled.
+- **Claude**: advertise 2.1.337 and its measured betas, keep `Accept: application/json` while streaming, and lock a unified 429 only for its real reset window.
+- **Pricing**: bill Claude at its published rates (Sonnet 5.5 cache reads, Fable 5.1, Opus 5/4.8/4.7, Mythos 5.x), bill 1-hour cache writes at 2x input, apply the long-context tier, and keep models.dev costs in the daily catalog sync.
+- **Command Code**: seed `zai-org/GLM-5.4` so `/api/models` and the Combo selector list it, and advertise the enforced 200K output cap instead of 384K on the generic fallback.
+- **NVIDIA NIM**: coerce string-typed numeric schema constraints so tools no longer return an empty completion, drop `thinking` for minimax, and add `minimax-m3.1-flash` with the OpenAI thinking format.
+- **Antigravity**: mirror native request identity (`trajectory_id`, step labels, Claude tool-result turns), bound upstream 429 re-sends and answer an identical refused body locally, preserve inline text attachments with their charset, restore persisted Gemini tool signatures, and strip Claude Code/Codex/ZCode identity lines that trigger fake 429s.
+- **Codex**: hold the Responses handshake so a startup overload can rotate accounts before the stream is committed, and probe the usage endpoint to clear locks reset outside 9Router.
+- **Kiro**: treat `auto` as vision-capable, resolve provider aliases in the capacity adapter, and catch network/parse errors in `refreshKiroToken` instead of returning an empty 500.
+- **Gemini**: walk schema nodes and property maps separately so a parameter named `required`, `items` or `properties` is no longer dropped, and keep only fields the proto defines.
+- **Stream**: exempt Ollama's native NDJSON streaming from the non-SSE guard, so `ollama.com/api/chat` streams again while HTML error pages stay blocked.
+- **TLS**: default to `X25519:P-256:P-384` so networks that reset the PQ-hybrid ClientHello still connect; `NINEROUTER_TLS_ECDH_CURVE` still wins.
+- **Azure**: add opt-in deployment pools — publish every active deployment in `/v1/models` and route a request to the connection that serves it.
+- **CodeBuddy**: emit exactly one `[DONE]` and normalize finish reasons without inventing success after an upstream error.
+- **MiniMax**: configure the response-header timeout for both Code regions and surface a connect timeout as a timeout, not a client abort.
+- **Models**: publish context and output limits for custom catalog gateways, recognize hyphenated GLM ids, and bump the catalog schema so the next sync repopulates them.
+- **Quota**: classify unreported Ollama Cloud limits as unknown, exclude them from bulk enable/disable, and keep undated accounts in order when sorting by reset time.
+- **Search**: let the deployment-configured SearXNG endpoint (loopback or private network) pass the SSRF guard while client-supplied URLs and redirects stay re-validated.
+- **Web Fetch**: move Firecrawl scraping to v2 and reject the unsupported plain-text format locally.
+- **Zed**: require the PKCS#1 v1.5 fallback to yield 16+ printable ASCII characters, so random bytes are no longer accepted as an access token.
+- **CLI**: default Claude Code Sonnet to `claude-sonnet-5-5` ahead of the 4.5 retirement.
+- **Dashboard**: persist the chosen language in the browser and fall back to the cookie, then English.
+- **Build**: re-export `getCodexUsage` so the CLI build resolves the import used by Codex quota recovery.
+
 # v0.5.123 (2026-11-22)
 
 ## Features

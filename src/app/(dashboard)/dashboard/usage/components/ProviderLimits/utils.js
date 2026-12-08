@@ -49,6 +49,77 @@ function groupByProviderStable(connections) {
   return Array.from(seen.values()).flat();
 }
 
+export function getEarliestQuotaResetTime(quotas = []) {
+  return quotas.reduce((earliest, { resetAt }) => {
+    const time = resetAt ? new Date(resetAt).getTime() : NaN;
+    return Number.isFinite(time) ? Math.min(earliest, time) : earliest;
+  }, Number.POSITIVE_INFINITY);
+}
+
+// Эпсилон для сравнения валютных сумм.
+export const MONEY_EPSILON = 1e-9;
+
+/**
+ * Денежная строка квот. Деньгами считаем ТОЛЬКО isCreditBalance===true:
+ * продюсер `creditBalance()` кладёт баланс в `total` (used=0) и ставит валюту.
+ * Флаг `isAmount` сам по себе деньгами не является — им помечены строка
+ * «Rate limit» (requests/min) у apinex и «Total spent (USD)» (потраченное
+ * за всё время) у experiential; обе попали бы в «баланс» по ошибке.
+ * Vercel-строка «Remaining (USD)» не помечена как баланс (в ней `used`
+ * хранит сам остаток) — она учитывается как обычный лимитовый процент.
+ */
+export function isMoneyQuota(quota) {
+  return quota?.isCreditBalance === true;
+}
+
+/**
+ * Лимитная строка, пригодная для агрегата «худший остаток %».
+ * Отбрасываем: денежные, unlimited, error-заглушки ({name:"error", message})
+ * и строки-заглушки без тотала и без явного процента (0/0 — шум).
+ */
+export function isLimitQuota(quota) {
+  if (!quota || quota.message) return false;
+  if (isMoneyQuota(quota) || quota.unlimited === true) return false;
+  return (
+    quota.total > 0 ||
+    quota.percentage !== undefined ||
+    quota.remainingPercentage !== undefined
+  );
+}
+
+/**
+ * Единая проверка «квота исчерпана» — для таблицы и для bulk-кнопок
+ * (Turn off/on Empty), чтобы они всегда согласованы.
+ *
+ * Для денежных строк баланс = total-used; нулевой баланс — исчерпано.
+ * Для лимитных — остаток % по getRemainingPercentage ≤ порога. В отличие от
+ * старого calculatePercentage(used,total) это уважает явные проценты
+ * провайдеров (vercel: used=4.9/total=5 при остатке 96% ≠ «исчерпано»).
+ */
+export function isQuotaEntryDepleted(quota) {
+  if (!quota || quota.message) return false;
+  if (isMoneyQuota(quota)) {
+    return Math.max((quota.total || 0) - (quota.used || 0), 0) <= MONEY_EPSILON;
+  }
+  if (!isLimitQuota(quota)) return false;
+  return getRemainingPercentage(quota) <= DEPLETED_QUOTA_THRESHOLD;
+}
+
+/**
+ * Доступность аккаунта по его строкам квот: "unknown" — измеримых строк нет,
+ * "depleted" — хотя бы одна исчерпана, иначе "available".
+ *
+ * Критерий исчерпания — общий isQuotaEntryDepleted (явные проценты провайдера
+ * и денежные балансы). Формула calculatePercentage(used, total) читала
+ * vercel-строки «Remaining (USD)» наоборот (в `used` лежит остаток) и
+ * помечала рабочий аккаунт исчерпанным.
+ */
+export function getQuotaAvailability(quotas = []) {
+  const measured = quotas.filter((quota) => isMoneyQuota(quota) || isLimitQuota(quota));
+  if (measured.length === 0) return "unknown";
+  return measured.some(isQuotaEntryDepleted) ? "depleted" : "available";
+}
+
 export function sortVisibleConnections(
   connections,
   quotaData,
@@ -73,22 +144,11 @@ export function sortVisibleConnections(
 
   if (!expiringFirst) return groupByProviderStable(connections);
 
-  const getEarliestResetTime = (connection) => {
-    const resetTimes = (quotaData[connection.id]?.quotas || [])
-      .map((quota) =>
-        quota.resetAt
-          ? new Date(quota.resetAt).getTime()
-          : Number.POSITIVE_INFINITY,
-      )
-      .filter((time) => Number.isFinite(time));
-    return resetTimes.length > 0
-      ? Math.min(...resetTimes)
-      : Number.POSITIVE_INFINITY;
-  };
-
   return [...connections].sort((a, b) => {
-    const expiryDiff = getEarliestResetTime(a) - getEarliestResetTime(b);
-    if (expiryDiff !== 0) return expiryDiff;
+    const aReset = getEarliestQuotaResetTime(quotaData[a.id]?.quotas);
+    const bReset = getEarliestQuotaResetTime(quotaData[b.id]?.quotas);
+    if (aReset !== bReset) return aReset - bReset;
+    if (!Number.isFinite(aReset)) return 0;
     return (
       (a.provider || "").localeCompare(b.provider || "") ||
       (getConnectionLabel(a) || "").localeCompare(getConnectionLabel(b) || "")

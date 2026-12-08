@@ -58,6 +58,8 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+const RECONNECT_UNSUPPORTED_PROVIDERS = new Set(["kiro", "cursor", "zed", "gitlab", "codex", "xai", "trae", "windsurf", "xiaomi-mimo"]);
+
 export default function ProviderDetailPage() {
   const params = useParams();
   const router = useRouter();
@@ -75,6 +77,7 @@ export default function ProviderDetailPage() {
   const [providerNode, setProviderNode] = useState(null);
   const [proxyPools, setProxyPools] = useState([]);
   const [showOAuthModal, setShowOAuthModal] = useState(false);
+  const [reconnectConnectionId, setReconnectConnectionId] = useState(null);
   const [showXiaomiMimoModal, setShowXiaomiMimoModal] = useState(false);
   const [showIFlowCookieModal, setShowIFlowCookieModal] = useState(false);
   const [showAddApiKeyModal, setShowAddApiKeyModal] = useState(false);
@@ -184,6 +187,9 @@ export default function ProviderDetailPage() {
   const authModes = providerInfo?.authModes || [];
   const isOAuth = !!OAUTH_PROVIDERS[providerId] || !!FREE_PROVIDERS[providerId] || authModes.includes("oauth");
   const supportsApiKeyAuth = !!APIKEY_PROVIDERS[providerId] || authModes.includes("apikey");
+  // Reconnect reuses the generic OAuthModal → /exchange or /poll. Providers with their own
+  // login modal or a server-side proxy that saves the connection itself are not wired yet.
+  const supportsReconnect = isOAuth && !RECONNECT_UNSUPPORTED_PROVIDERS.has(providerId);
   const isFreeNoAuth = !!FREE_PROVIDERS[providerId]?.noAuth;
   // Both Qoder regions prefix catalog ids with their provider id on import.
   const isQoderProvider = providerId === "qoder" || providerId === "qoder-cn";
@@ -856,6 +862,18 @@ export default function ProviderDetailPage() {
   const handleOAuthSuccess = () => {
     fetchConnections();
     setShowOAuthModal(false);
+    setReconnectConnectionId(null);
+  };
+
+  const closeOAuthModal = () => {
+    setShowOAuthModal(false);
+    setReconnectConnectionId(null);
+  };
+
+  const handleReconnect = (connection) => {
+    setShowEditModal(false);
+    setReconnectConnectionId(connection.id);
+    setShowOAuthModal(true);
   };
 
   const handleIFlowCookieSuccess = () => {
@@ -1940,8 +1958,9 @@ export default function ProviderDetailPage() {
           isOpen={showOAuthModal}
           provider={providerId}
           providerInfo={providerInfo}
+          reconnectConnectionId={reconnectConnectionId}
           onSuccess={handleOAuthSuccess}
-          onClose={() => setShowOAuthModal(false)}
+          onClose={closeOAuthModal}
         />
       )}
 
@@ -1982,6 +2001,7 @@ export default function ProviderDetailPage() {
         connection={selectedConnection}
         proxyPools={proxyPools}
         onSave={handleUpdateConnection}
+        onReconnect={supportsReconnect ? handleReconnect : undefined}
         onClose={() => setShowEditModal(false)}
       />
       {isCompatible && (

@@ -9,8 +9,11 @@ export class AzureExecutor extends DefaultExecutor {
   }
 
   resolveDeployment(model, credentials = null) {
+    const data = credentials?.providerSpecificData;
     return (
-      credentials?.providerSpecificData?.deployment ||
+      // Пул деплойментов: запрошенная модель сама называет деплоймент.
+      (data?.deploymentMode === "pool" && model) ||
+      data?.deployment ||
       model ||
       process.env.AZURE_DEPLOYMENT ||
       "gpt-4"

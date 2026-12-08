@@ -65,6 +65,11 @@ export async function getPricingForModel(provider, model) {
     if (userPricing[provider]?.[model]) return userPricing[provider][model];
     if (alias !== provider && userPricing[alias]?.[model]) return userPricing[alias][model];
   }
+  // Ступень «цена models.dev из синхронизируемого каталога» (апстрим v0.5.128,
+  // getCatalogPricing) сюда не перенесена: порядок цены в форке задаёт
+  // createPriceResolver() ниже — сохранённая → статические таблицы → models.dev.
+  // Журнал, попадающий сюда без готовой стоимости, не должен ставить models.dev
+  // выше статики.
   const { getPricingForModel: resolveConst } = await import("open-sse/providers/pricing.js");
   return resolveConst(provider, model);
 }

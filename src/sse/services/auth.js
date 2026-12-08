@@ -6,8 +6,10 @@ import { tryAcquireConnectionSlot, releaseConnectionSlot, getInflightCount, conn
 import { isRateAvailable, recordRequestHit, rateRetryAfterMs } from "open-sse/services/localRateLimit.js";
 import { getSessionAffinity, setSessionAffinity } from "./sessionAffinity.js";
 import { MAX_RATE_LIMIT_COOLDOWN_MS } from "open-sse/config/errorConfig.js";
+import { getAzureDeploymentPool } from "open-sse/providers/azureDeployment.js";
 import { resolveProviderId, FREE_PROVIDERS } from "@/shared/constants/providers.js";
 import { getAntigravityQuotaCache, getAntigravityModelQuota } from "./antigravityQuota.js";
+import { recoverCodexRateLimitLocks } from "./codexQuotaRecovery.js";
 import * as log from "../utils/logger.js";
 
 // Mutex to prevent race conditions during account selection
@@ -45,7 +47,7 @@ const DEFAULT_PROVIDER_BUSY_WAIT_MS = (() => {
  * conversation account, or the provider has a single account).
  */
 export async function getProviderCredentials(provider, excludeConnectionIds = null, model = null, options = {}) {
-  const result = await selectProviderCredentialsCore(provider, excludeConnectionIds, model, options);
+  const result = await selectWithRateLimitRecovery(provider, excludeConnectionIds, model, options);
   if (!result?.allBusy || !result.waitable) return result;
   const requested = Number.parseInt(options?.affinityQueueMs, 10);
   const waitMs = Number.isSafeInteger(requested) && requested > 0 ? requested : DEFAULT_PROVIDER_BUSY_WAIT_MS;
@@ -56,10 +58,22 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
     } catch {
       return result; // request aborted while waiting
     }
-    const retry = await selectProviderCredentialsCore(provider, excludeConnectionIds, model, options);
+    const retry = await selectWithRateLimitRecovery(provider, excludeConnectionIds, model, options);
     if (!retry?.allBusy) return retry;
   }
   return result;
+}
+
+// A Codex usage limit can be reset outside 9router (for example a reset
+// credit consumed in the Codex app). The model lock only stores the old
+// resets_at, so ask the live usage endpoint before reporting the account as
+// still limited, then select again with the recovered connections.
+async function selectWithRateLimitRecovery(provider, excludeConnectionIds = null, model = null, options = {}) {
+  const credentials = await selectProviderCredentialsCore(provider, excludeConnectionIds, model, options);
+  const providerId = resolveProviderId(provider);
+  if (!credentials?.allRateLimited || providerId !== "codex") return credentials;
+  if (!await recoverCodexRateLimitLocks(providerId, model)) return credentials;
+  return selectProviderCredentialsCore(provider, excludeConnectionIds, model, options);
 }
 
 async function selectProviderCredentialsCore(provider, excludeConnectionIds = null, model = null, options = {}) {
@@ -115,11 +129,19 @@ async function selectProviderCredentialsCore(provider, excludeConnectionIds = nu
     // Antigravity quota cache is lazy: only populated after that account returns 409/429.
     const isAntigravity = providerId === "antigravity";
     const antigravityQuotaCache = isAntigravity && model ? getAntigravityQuotaCache() : null;
+    const isAzureDeployment = providerId === "azure" && model;
+    const azurePoolOwnsModel = isAzureDeployment && connections.some((conn) =>
+      getAzureDeploymentPool(conn.providerSpecificData).includes(model));
 
     // Filter out model-locked, excluded, and Antigravity quota-exhausted connections.
     const availableConnections = connections.filter(c => {
       if (excludeSet.has(c.id)) return false;
       if (isModelLockActive(c, model)) return false;
+      if (isAzureDeployment) {
+        const data = c.providerSpecificData;
+        if (data?.deploymentMode === "pool" && !getAzureDeploymentPool(data).includes(model)) return false;
+        if (data?.deploymentMode !== "pool" && azurePoolOwnsModel && data?.deployment !== model) return false;
+      }
       const enabled = c.providerSpecificData?.enabledModels;
       if (providerId === "codex" && Array.isArray(enabled) && enabled.length && requestedModel && !enabled.includes(requestedModel)) return false;
       // Antigravity: skip if live quota exhausted for this model
@@ -319,6 +341,9 @@ async function selectProviderCredentialsCore(provider, excludeConnectionIds = nu
       // Concurrency slot held by the caller until the response finishes
       // (see withSlotRelease in connectionConcurrency.js).
       _slotAcquired: slotAcquired,
+      // Eligible accounts left for this request. Executors use it to tell whether an
+      // in-stream overload can still fail over to another account.
+      availableAccountCount: availableConnections.length,
       // Include current status for optimization check
       testStatus: connection.testStatus,
       lastError: connection.lastError,
@@ -357,8 +382,10 @@ export async function markAccountUnavailable(connectionId, status, errorText, pr
     newBackoffLevel = 0;
   } else if (resetsAtMs && resetsAtMs > Date.now()) {
     shouldFallback = true;
-    // Antigravity quota API provides exact per-model resetAt. Do not truncate it.
-    cooldownMs = resolveProviderId(provider) === "antigravity"
+    // Antigravity quota API and Anthropic's unified 5h/7d windows provide an
+    // exact reset. Do not truncate those to the generic 30-minute cap.
+    const providerId = resolveProviderId(provider);
+    cooldownMs = providerId === "antigravity" || providerId === "claude"
       ? resetsAtMs - Date.now()
       : Math.min(resetsAtMs - Date.now(), MAX_RATE_LIMIT_COOLDOWN_MS);
     newBackoffLevel = 0;

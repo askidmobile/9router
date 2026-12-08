@@ -4,7 +4,12 @@ vi.mock("../../open-sse/utils/proxyFetch.js", () => ({ proxyAwareFetch: vi.fn() 
 import { proxyAwareFetch } from "../../open-sse/utils/proxyFetch.js";
 import { getUsageForProvider } from "../../open-sse/services/usage.js";
 import { USAGE_SUPPORTED_PROVIDERS, USAGE_APIKEY_PROVIDERS } from "../../src/shared/constants/providers.js";
-import { parseQuotaData } from "../../src/app/(dashboard)/dashboard/usage/components/ProviderLimits/utils.js";
+import {
+  getEarliestQuotaResetTime,
+  getQuotaAvailability,
+  parseQuotaData,
+  sortVisibleConnections,
+} from "../../src/app/(dashboard)/dashboard/usage/components/ProviderLimits/utils.js";
 
 const URL = "https://ollama.com/api/balance";
 const BALANCE = {
@@ -121,6 +126,40 @@ describe("Ollama official balance API", () => {
     expect((await read({ apiKey: null })).message).toMatch(/API key/);
     expect(proxyAwareFetch).not.toHaveBeenCalled();
   });
+});
 
+describe("getQuotaAvailability", () => {
+  it("separates real exhaustion from missing rows and leaves undated accounts in their original order", () => {
+    const unknown = { id: "unknown", provider: "ollama", name: "Z" };
+    const anotherUnknown = { id: "other", provider: "ollama", name: "A" };
+    const depleted = { id: "depleted", provider: "ollama", name: "B" };
+    const available = { id: "available", provider: "ollama", name: "C" };
+    const quotas = {
+      unknown: { quotas: [] },
+      other: { quotas: [{ used: 0, total: 0 }] },
+      depleted: { quotas: [{ used: 100, total: 100, resetAt: "2026-11-28T00:00:00Z" }] },
+      available: { quotas: [{ used: 0, total: 100, resetAt: "2026-11-27T00:00:00Z" }] },
+    };
 
+    expect(getQuotaAvailability(quotas.other.quotas)).toBe("unknown");
+    expect(getQuotaAvailability(quotas.depleted.quotas)).toBe("depleted");
+    expect(getQuotaAvailability(quotas.available.quotas)).toBe("available");
+    expect(sortVisibleConnections([unknown, depleted, anotherUnknown, available], quotas, true, "ollama", "default"))
+      .toEqual([available, depleted, unknown, anotherUnknown]);
+  });
+
+  it("reads provider percentages and credit balances the way the providers table does", () => {
+    // Vercel «Remaining (USD)»: `used` holds the rest of the balance. The old
+    // calculatePercentage(used, total) formula read it backwards and marked a
+    // healthy account depleted; a credit balance is a row with total used as
+    // the balance, so an empty one is exhausted, not "no data".
+    expect(getQuotaAvailability([{ name: "Remaining (USD)", used: 4.9, total: 5, remainingPercentage: 98 }])).toBe("available");
+    expect(getQuotaAvailability([{ name: "Balance", isCreditBalance: true, used: 0, total: 12.5, currency: "$" }])).toBe("available");
+    expect(getQuotaAvailability([{ name: "Balance", isCreditBalance: true, used: 0, total: 0, currency: "$" }])).toBe("depleted");
+    expect(getQuotaAvailability([{ name: "Monthly", unlimited: true, used: 0, total: 100 }])).toBe("unknown");
+  });
+
+  it("reports an undated account as never resetting", () => {
+    expect(getEarliestQuotaResetTime([{ used: 10, total: 100, resetAt: null }])).toBe(Infinity);
+  });
 });

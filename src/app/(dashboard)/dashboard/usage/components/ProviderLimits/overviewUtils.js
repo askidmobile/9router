@@ -1,9 +1,17 @@
 import { AI_PROVIDERS } from "@/shared/constants/providers";
 import {
   DEPLETED_QUOTA_THRESHOLD,
+  MONEY_EPSILON,
   filterQuotasByVisibility,
   getRemainingPercentage,
+  isLimitQuota,
+  isMoneyQuota,
+  isQuotaEntryDepleted,
 } from "./utils";
+
+// Предикаты строк квот живут в utils.js — рядом с getQuotaAvailability, чтобы
+// таблица провайдеров и bulk-кнопки считали исчерпание одним критерием.
+export { isLimitQuota, isMoneyQuota, isQuotaEntryDepleted };
 
 // Пороговые константы провайдерского статуса (в днях срока исчерпания).
 export const MONEY_CRITICAL_ETA_DAYS = 1;
@@ -12,55 +20,6 @@ export const MONEY_LOW_ETA_DAYS = 7;
 export const MONEY_DEPLETED_EPSILON_USD = 0.005;
 // Худший остаток лимитной квоты, ниже которого провайдер «на исходе».
 export const LOW_REMAINING_PERCENTAGE = 30;
-
-// Эпсилон для сравнения валютных сумм.
-const MONEY_EPSILON = 1e-9;
-
-/**
- * Денежная строка квот. Деньгами считаем ТОЛЬКО isCreditBalance===true:
- * продюсер `creditBalance()` кладёт баланс в `total` (used=0) и ставит валюту.
- * Флаг `isAmount` сам по себе деньгами не является — им помечены строка
- * «Rate limit» (requests/min) у apinex и «Total spent (USD)» (потраченное
- * за всё время) у experiential; обе попали бы в «баланс» по ошибке.
- * Vercel-строка «Remaining (USD)» не помечена как баланс (в ней `used`
- * хранит сам остаток) — она учитывается как обычный лимитовый процент.
- */
-export function isMoneyQuota(quota) {
-  return quota?.isCreditBalance === true;
-}
-
-/**
- * Лимитная строка, пригодная для агрегата «худший остаток %».
- * Отбрасываем: денежные, unlimited, error-заглушки ({name:"error", message})
- * и строки-заглушки без тотала и без явного процента (0/0 — шум).
- */
-export function isLimitQuota(quota) {
-  if (!quota || quota.message) return false;
-  if (isMoneyQuota(quota) || quota.unlimited === true) return false;
-  return (
-    quota.total > 0 ||
-    quota.percentage !== undefined ||
-    quota.remainingPercentage !== undefined
-  );
-}
-
-/**
- * Единая проверка «квота исчерпана» — для таблицы и для bulk-кнопок
- * (Turn off/on Empty), чтобы они всегда согласованы.
- *
- * Для денежных строк баланс = total-used; нулевой баланс — исчерпано.
- * Для лимитных — остаток % по getRemainingPercentage ≤ порога. В отличие от
- * старого calculatePercentage(used,total) это уважает явные проценты
- * провайдеров (vercel: used=4.9/total=5 при остатке 96% ≠ «исчерпано»).
- */
-export function isQuotaEntryDepleted(quota) {
-  if (!quota || quota.message) return false;
-  if (isMoneyQuota(quota)) {
-    return Math.max((quota.total || 0) - (quota.used || 0), 0) <= MONEY_EPSILON;
-  }
-  if (!isLimitQuota(quota)) return false;
-  return getRemainingPercentage(quota) <= DEPLETED_QUOTA_THRESHOLD;
-}
 
 /**
  * Классификация аккаунта (коннекта) для таблицы по провайдерам.

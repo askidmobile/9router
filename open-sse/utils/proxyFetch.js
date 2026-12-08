@@ -178,11 +178,13 @@ const PROXY_MAX_CONNECTIONS = 64;
 const PROXY_MAX_FREE_CONNECTIONS = 32;
 
 const bypassAgentByHost = new Map();
-const TLS_ECDH_CURVE = process.env.NINEROUTER_TLS_ECDH_CURVE || "X25519";
+// Node 22 / OpenSSL 3.6 sends the PQ-hybrid X25519MLKEM768 group by default,
+// which some ISP DPI resets; classical groups pass, with NIST fallbacks for older servers.
+const TLS_ECDH_CURVE = process.env.NINEROUTER_TLS_ECDH_CURVE || "X25519:P-256:P-384";
 const EYEBALLS_CONNECT = { autoSelectFamily: true, autoSelectFamilyAttemptTimeout: 250 };
 
 function tlsCurveForUrl(url) {
-  // AWS SSO OIDC rejects X25519-only handshakes; leave the Claude profile alone.
+  // AWS SSO OIDC rejects X25519-only handshakes; pin P-256 right after X25519 for the Claude profile.
   return /^https:\/\/oidc\.[a-z]{2}-[a-z]+-\d{1,2}\.amazonaws\.com(?=[:/]|$)/i.test(String(url))
     ? "X25519:P-256"
     : TLS_ECDH_CURVE;

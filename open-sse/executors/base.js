@@ -181,6 +181,13 @@ export class BaseExecutor {
 
       if (!retryAttemptsByUrl[urlIndex]) retryAttemptsByUrl[urlIndex] = 0;
 
+      // Subclass may answer locally instead of sending (e.g. a request the upstream
+      // already refused recently — same answer, zero upstream calls).
+      if (this.beforeUpstreamFetch) {
+        const local = await this.beforeUpstreamFetch(transformedBody, { model, body, stream, credentials, url });
+        if (local) return { response: local, url, headers, transformedBody };
+      }
+
       // Abort if upstream doesn't return response headers within connection timeout
       const connectCtrl = new AbortController();
       const cappedTimeoutMs = requestPolicy?.headersTimeoutMs
@@ -244,13 +251,19 @@ export class BaseExecutor {
         const cl = response.headers?.get?.("content-length") || "?";
         dbg("FETCH", `${this.provider.toUpperCase()} ← ${response.status} | ttft=${Date.now() - fetchT0}ms | ct=${ct} | cl=${cl}`);
 
+        // Subclass may veto any further retry/fallback (e.g. a per-request budget on
+        // upstream 429s), in which case this response goes back to the caller as-is.
+        const retryAllowed = this.beforeUpstreamRetry
+          ? await this.beforeUpstreamRetry(response, { model, body, credentials, urlIndex, transformedBody })
+          : true;
+
         // An edge interstitial (Cloudflare challenge, nginx error page) can
         // arrive with a 2xx status and an HTML body. It carries no completion,
         // so hand it to the 502 retry/fallback policy — retiring the account
         // here is wrong, and the markup must never reach the translator.
         if (response.ok && /^text\/html\b/i.test(response.headers?.get?.("content-type") || "")) {
-          if (await tryRetry(urlIndex, HTTP_STATUS.BAD_GATEWAY, "html interstitial", response)) { urlIndex--; continue; }
-          if (this.shouldRetry(HTTP_STATUS.BAD_GATEWAY, urlIndex)) {
+          if (retryAllowed && await tryRetry(urlIndex, HTTP_STATUS.BAD_GATEWAY, "html interstitial", response)) { urlIndex--; continue; }
+          if (retryAllowed && this.shouldRetry(HTTP_STATUS.BAD_GATEWAY, urlIndex)) {
             log?.debug?.("RETRY", `html interstitial on ${url}, trying fallback ${urlIndex + 1}`);
             lastStatus = HTTP_STATUS.BAD_GATEWAY;
             continue;
@@ -270,14 +283,14 @@ export class BaseExecutor {
           };
         }
 
-        if (await tryRetry(urlIndex, response.status, `status ${response.status}`, response)) {
+        if (retryAllowed && await tryRetry(urlIndex, response.status, `status ${response.status}`, response)) {
           // A 502 from an edge is typically a poisoned keep-alive socket — retry fresh.
           if (response.status === HTTP_STATUS.BAD_GATEWAY) forceFreshSocketByUrl[urlIndex] = true;
           urlIndex--;
           continue;
         }
 
-        if (this.shouldRetry(response.status, urlIndex)) {
+        if (retryAllowed && this.shouldRetry(response.status, urlIndex)) {
           log?.debug?.("RETRY", `${response.status} on ${url}, trying fallback ${urlIndex + 1}`);
           lastStatus = response.status;
           continue;
