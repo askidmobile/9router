@@ -12,6 +12,10 @@
 # image per deploy forever. Retention is bounded here on purpose — one rollback, never more.
 #
 # Usage: bash /root/deploy-9router.sh <tag>    (log marker: DEPLOY_OK / DEPLOY_FAILED)
+#
+# Staged rollout — a test copy runs on the built image before production is touched:
+#   BUILD_ONLY=1                       build, then stop (marker BUILD_OK): no smoke, no swap
+#   PROMOTE_IMAGE=9router-local:<tag>  skip the build and take that already tested image
 set -Eeuo pipefail
 
 APP=9router
@@ -25,9 +29,17 @@ MIN_FREE_GIB=${MIN_FREE_GIB:-8}
 SMOKE_TIMEOUT=${SMOKE_TIMEOUT:-90}
 READY_TIMEOUT=${READY_TIMEOUT:-60}
 STOP_GRACE=${STOP_GRACE:-30}
+BUILD_ONLY=${BUILD_ONLY:-0}
+PROMOTE_IMAGE=${PROMOTE_IMAGE:-}
 
 TAG=${1:?usage: deploy-9router.sh <tag>}
 [[ $TAG =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$ ]] || { echo "bad tag: $TAG" >&2; exit 2; }
+[[ $BUILD_ONLY == 0 || $BUILD_ONLY == 1 ]] || { echo "BUILD_ONLY must be 0 or 1" >&2; exit 2; }
+if [[ -n $PROMOTE_IMAGE ]]; then
+  [[ $PROMOTE_IMAGE =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}:[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$ ]] \
+    || { echo "bad PROMOTE_IMAGE: $PROMOTE_IMAGE (expected repo:tag)" >&2; exit 2; }
+fi
+[[ -z $PROMOTE_IMAGE || $BUILD_ONLY == 0 ]] || { echo "BUILD_ONLY and PROMOTE_IMAGE exclude each other" >&2; exit 2; }
 
 IMAGE="$IMAGE_REPO:$TAG"
 RUN="$TAG-$$"
@@ -120,7 +132,9 @@ finish() {
   if docker inspect "$SMOKE" >/dev/null 2>&1; then docker rm -f "$SMOKE" >/dev/null 2>&1; fi
   if docker volume inspect "$SMOKE_VOL" >/dev/null 2>&1; then docker volume rm "$SMOKE_VOL" >/dev/null 2>&1; fi
 
-  if (( rc == 0 )); then log "DEPLOY_OK tag=$TAG image=$IMAGE_ID"; else log "DEPLOY_FAILED tag=$TAG rc=$rc"; fi
+  if (( rc != 0 )); then log "DEPLOY_FAILED tag=$TAG rc=$rc"
+  elif [[ $BUILD_ONLY == 1 ]]; then log "BUILD_OK tag=$TAG image=$IMAGE_ID"
+  else log "DEPLOY_OK tag=$TAG image=$IMAGE_ID"; fi
   exit "$rc"
 }
 trap finish EXIT
@@ -162,7 +176,9 @@ if ! flock -n 9; then log "another deploy is already running"; exit 1; fi
 ready "$APP" "http://127.0.0.1:$PORT" 20 0 || { log "production is not healthy before the deploy — aborting"; exit 1; }
 log "pre-deploy production check: ok"
 
-cleanup_images
+# A promoted image has no container yet, so the pre-build cleanup would delete it. In that mode
+# the cleanup only runs after the swap, when the new production container holds the image.
+if [[ -z $PROMOTE_IMAGE ]]; then cleanup_images; fi
 
 free_kib=$(df -Pk / | awk 'END {print $4}')
 (( free_kib >= MIN_FREE_GIB * 1024 * 1024 )) || {
@@ -172,14 +188,28 @@ free_kib=$(df -Pk / | awk 'END {print $4}')
 log "free space before build: $((free_kib / 1024 / 1024)) GiB"
 
 cd "$SRC"
-log "building $IMAGE (build log: /root/9router-build.log)"
-if ! docker build -t "$IMAGE" . > /root/9router-build.log 2>&1; then
-  tail -n 40 /root/9router-build.log 2>/dev/null || true
-  log "build failed — production untouched"
-  exit 1
+if [[ -n $PROMOTE_IMAGE ]]; then
+  # The sources are not rebuilt, so production gets bit-identical to what the test copy ran.
+  if ! IMAGE_ID=$(docker image inspect -f '{{.Id}}' "$PROMOTE_IMAGE" 2>/dev/null); then
+    log "image to promote not found: $PROMOTE_IMAGE — production untouched"
+    exit 1
+  fi
+  log "promoting tested image=$IMAGE_ID ($PROMOTE_IMAGE), build skipped"
+else
+  log "building $IMAGE (build log: /root/9router-build.log)"
+  if ! docker build -t "$IMAGE" . > /root/9router-build.log 2>&1; then
+    tail -n 40 /root/9router-build.log 2>/dev/null || true
+    log "build failed — production untouched"
+    exit 1
+  fi
+  IMAGE_ID=$(docker image inspect -f '{{.Id}}' "$IMAGE")
+  log "built image=$IMAGE_ID"
 fi
-IMAGE_ID=$(docker image inspect -f '{{.Id}}' "$IMAGE")
-log "built image=$IMAGE_ID"
+
+if [[ $BUILD_ONLY == 1 ]]; then
+  log "build only — production untouched, smoke and swap not run"
+  exit 0
+fi
 
 # --- smoke: the exact image ID that production will get, on its own volume and port -----------
 docker volume create "$SMOKE_VOL" >/dev/null
