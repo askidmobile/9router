@@ -76,14 +76,18 @@ export const TYPED_KINDS = new Set(["image", "tts", "stt", "embedding", "imageTo
 // Имя, сохранённое пользователем для модели каталога, — запись customModels с тем же
 // провайдером, id и типом. У апстрима такая подстановка есть только для Qoder
 // (applyQoderModelNames ниже); без неё селектор показывает исходное имя.
+// Запись без своего имени (name совпадает с id — добавленная вручную или импортированная
+// модель каталога) имя каталога не затирает.
 function withSavedCatalogNames(catalog, customModels, alias) {
   return catalog.map((m) => {
     const saved = customModels.find((entry) =>
       getProviderAlias(entry.providerAlias) === alias
       && entry.id === m.id
       && getModelKind(entry, "llm") === getModelKind(m, "llm")
+      && entry.name
+      && entry.name !== entry.id
     );
-    return saved?.name ? { ...m, name: saved.name } : m;
+    return saved ? { ...m, name: saved.name } : m;
   });
 }
 
