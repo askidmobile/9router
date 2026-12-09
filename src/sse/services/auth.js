@@ -30,6 +30,8 @@ function githubMonthlyResetMs(status, errorText, provider) {
  * @param {string} provider - Provider name
  * @param {Set<string>|string|null} excludeConnectionIds - Connection ID(s) to exclude (for retry with next account)
  * @param {string|null} model - Model name for per-model rate limit filtering
+ * @param {object} options - Optional connection selection constraints
+ * @param {string} [options.authType] - Require connections of the given authentication type
  */
 // How long a slot-starved request polls for a free account slot before the
 // caller reports 503 (combo then spills to the next member). Waitable only
@@ -86,6 +88,7 @@ async function selectProviderCredentialsCore(provider, excludeConnectionIds = nu
   // Chat opts in: per-account slot accounting + conversation affinity pinning.
   const trackConcurrency = options?.trackConcurrency === true;
   const affinityKey = trackConcurrency ? (options?.sessionAffinityKey || null) : null;
+  const requiredAuthType = options?.authType;
   // Acquire mutex to prevent race conditions
   const currentMutex = selectionMutex;
   let resolveMutex;
@@ -118,7 +121,10 @@ async function selectProviderCredentialsCore(provider, excludeConnectionIds = nu
       };
     }
 
-    const connections = await getProviderConnections({ provider: providerId, isActive: true });
+    const activeConnections = await getProviderConnections({ provider: providerId, isActive: true });
+    const connections = requiredAuthType
+      ? activeConnections.filter((connection) => connection.authType === requiredAuthType)
+      : activeConnections;
     log.debug("AUTH", `${provider} | total connections: ${connections.length}, excludeIds: ${excludeSet.size > 0 ? [...excludeSet].join(",") : "none"}, model: ${model || "any"}`);
 
     if (connections.length === 0) {

@@ -160,6 +160,7 @@ import p159 from "./numes.js";
 import p160 from "./opendesign-go.js";
 import p161 from "./deeprelay.js";
 import p162 from "./qwencloud.js";
+import p163 from "./desearch.js";
 export default [
   p110,
   p0,
@@ -321,4 +322,5 @@ export default [
   p160,
   p161,
   p162,
+  p163,
 ];

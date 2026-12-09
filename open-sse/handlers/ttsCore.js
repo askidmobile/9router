@@ -71,7 +71,7 @@ async function handleTtsCoreWithProxy({ provider, model, input, credentials, res
     }
 
     // Generic config-driven (hyperbolic, deepgram, nvidia, huggingface, inworld, cartesia, playht, coqui, tortoise, qwen, ...)
-    const result = await synthesizeViaConfig(provider, input.trim(), model, credentials);
+    const result = await synthesizeViaConfig(provider, input.trim(), model, credentials, options);
     if (result) return withResponseMetadata(createTtsResponse(result.base64, result.format, responseFormat), { provider, finalBody: { model: result.model || model } });
 
     return createErrorResult(HTTP_STATUS.BAD_REQUEST, `Provider '${provider}' does not support TTS via this route.`);

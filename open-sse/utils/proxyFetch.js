@@ -404,7 +404,7 @@ async function fetchWithTlsFallback(url, options, proxyUrl, allowInsecure = true
   try {
     // Protocol adapters may need Node's HTTP/1 transport on the direct path.
     // Keep proxy/no-proxy resolution and strict-proxy enforcement here.
-    if (!proxyUrl && options.directFetch) return await options.directFetch(url, options);
+    if (!proxyUrl && options.directFetch) return await options.directFetch(url, fresh ? { ...options, forceFreshSocket: true } : options);
     const dispatcher = await getDispatcher(proxyUrl, false, fresh, ecdhCurve);
     return await fetchWithDispatcher(url, options, dispatcher);
   } catch (err) {
@@ -418,10 +418,13 @@ async function fetchWithTlsFallback(url, options, proxyUrl, allowInsecure = true
       const insecureDispatcher = await getDispatcher(proxyUrl, true, fresh, ecdhCurve);
       return await fetchWithDispatcher(url, options, insecureDispatcher);
     }
-    // A failed POST may already be generating/billed. Only replay read-only requests here.
-    if (!proxyUrl && !fresh && !options.directFetch && !options.signal?.aborted
+    // A failed POST may already be generating/billed. Only replay read-only requests here —
+    // on the direct path and inside a proxy's CONNECT tunnel alike: a pooled socket dies the
+    // same way in both.
+    if (!fresh && !options.directFetch && !options.signal?.aborted
       && ["GET", "HEAD"].includes((options.method || "GET").toUpperCase())
       && options.body == null && isFreshSocketReplayEnabled() && isStaleSocketError(err)) {
+      dbg("FETCH", `stale keep-alive socket (${err.cause?.code || err.code || err.message}), retrying on fresh socket: ${url}`);
       return fetchWithTlsFallback(url, options, proxyUrl, allowInsecure, true);
     }
     throw err;
@@ -520,7 +523,7 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
   // keep the undici path below.
   if (proxyUrl && options?.directFetch?.proxyCapable === true) {
     try {
-      const res = await options.directFetch(url, { ...options, proxyUrl }, proxyUrl);
+      const res = await options.directFetch(url, { ...options, proxyUrl, ...(fresh ? { forceFreshSocket: true } : {}) }, proxyUrl);
       // Reported only after the adapter that holds the tunnel returned.
       dbg("PROXY", `PROXY ROUTING VERIFIED | ${safeTargetHost(targetUrl)} | transport=adapter | proxy=${safeProxyHost(proxyUrl)} | status=${res?.status}`);
       return res;

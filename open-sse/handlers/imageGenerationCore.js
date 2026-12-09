@@ -254,6 +254,7 @@ async function handleImageGenerationCoreWithProxy({
             "Content-Type": mime,
             "Content-Disposition": `inline; filename="image.${fmt === "jpeg" ? "jpg" : fmt}"`,
             "Access-Control-Allow-Origin": "*",
+            ...adapter.binaryResponseHeaders?.(finalBody),
           }),
         }),
       };

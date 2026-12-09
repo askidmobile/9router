@@ -1084,7 +1084,7 @@ exports[`GOLDEN buildHeaders (default executor providers) > kimi → headers (ap
     "X-Msh-Device-Model": "macOS arm64",
     "X-Msh-Device-Name": "<VOLATILE>",
     "X-Msh-Platform": "9router",
-    "X-Msh-Version": "0.5.128",
+    "X-Msh-Version": "0.5.131",
     "x-api-key": "<CRED>",
   },
   "nonStream": {
@@ -1095,7 +1095,7 @@ exports[`GOLDEN buildHeaders (default executor providers) > kimi → headers (ap
     "X-Msh-Device-Model": "macOS arm64",
     "X-Msh-Device-Name": "<VOLATILE>",
     "X-Msh-Platform": "9router",
-    "X-Msh-Version": "0.5.128",
+    "X-Msh-Version": "0.5.131",
     "x-api-key": "<CRED>",
   },
   "oauth": {
@@ -1107,7 +1107,7 @@ exports[`GOLDEN buildHeaders (default executor providers) > kimi → headers (ap
     "X-Msh-Device-Model": "macOS arm64",
     "X-Msh-Device-Name": "<VOLATILE>",
     "X-Msh-Platform": "9router",
-    "X-Msh-Version": "0.5.128",
+    "X-Msh-Version": "0.5.131",
     "x-api-key": "<CRED>",
   },
 }
