@@ -14,6 +14,7 @@ import { dbg } from "../utils/debugLog.js";
 import { resolveSessionId } from "../utils/sessionManager.js";
 import { stripCodexUnsupportedPatterns } from "../utils/codexToolSchema.js";
 import { readResponsesJsonChunk, ResponsesJsonIdleTimeoutError } from "../utils/responsesJsonIdleTimeout.js";
+import { abortableDelay, throwIfAborted } from "../utils/abort.js";
 import { errorResponse } from "../utils/error.js";
 
 // SSE error patterns inside 200-OK bodies. Some retry same account first; capacity rotates accounts.
@@ -364,11 +365,16 @@ export class CodexExecutor extends BaseExecutor {
     // With several accounts it fails over at once. With one eligible account (often the last one
     // left after the others failed over on the same overload) it is retried on that account below:
     // forwarding it in-stream reached clients as an empty 200.
+    // Повторы HTTP и ошибки в начале SSE расходуют один лимит запроса.
+    const { maxRetries, retryStatuses, deadlineAtMs } = args.requestPolicy || {};
+    const retryBudget = { remaining: Number.isFinite(maxRetries) ? maxRetries : Infinity };
+    const allowOverloadRetry = !retryStatuses || retryStatuses.includes(HTTP_STATUS.SERVICE_UNAVAILABLE);
     const accountCount = args.credentials?.availableAccountCount;
     const singleAccount = accountCount != null && Number(accountCount) <= 1;
     let attempt = 0;
     while (true) {
-      const result = await super.execute(args);
+      throwIfAborted(args.signal);
+      const result = await super.execute({ ...args, retryBudget });
       const peek = await this._peekSseTransientError(result.response, args.clientRequestedStreaming === false);
       if (peek.timeoutError) {
         result.response = errorResponse(HTTP_STATUS.GATEWAY_TIMEOUT, peek.timeoutError.message);
@@ -395,7 +401,8 @@ export class CodexExecutor extends BaseExecutor {
         result.response = codexSseErrorResponse(HTTP_STATUS.SERVICE_UNAVAILABLE, peek.message || CODEX_MODEL_CAPACITY_MESSAGE);
         return result;
       }
-      if (attempt >= attempts) {
+      if (!allowOverloadRetry || attempt >= attempts || retryBudget.remaining <= 0 ||
+          (Number.isFinite(deadlineAtMs) && Date.now() + delayMs >= deadlineAtMs)) {
         args.log?.warn?.("RETRY", `CODEX | SSE overloaded "${peek.matched}" — retries exhausted (${attempt}/${attempts})`);
         result.response = codexSseErrorResponse(HTTP_STATUS.SERVICE_UNAVAILABLE, peek.message || peek.matched);
         return result;
@@ -403,7 +410,12 @@ export class CodexExecutor extends BaseExecutor {
       attempt++;
       args.log?.debug?.("RETRY", `CODEX | SSE "${peek.matched}" retry ${attempt}/${attempts} after ${delayMs / 1000}s`);
       dbg("CODEX", `SSE overloaded "${peek.matched}" → retry ${attempt}/${attempts} in ${delayMs}ms`);
-      await new Promise(r => setTimeout(r, delayMs));
+      retryBudget.remaining--;
+      await abortableDelay(delayMs, args.signal);
+      if (Number.isFinite(deadlineAtMs) && Date.now() >= deadlineAtMs) {
+        result.response = codexSseErrorResponse(HTTP_STATUS.SERVICE_UNAVAILABLE, peek.message || peek.matched);
+        return result;
+      }
     }
   }
 

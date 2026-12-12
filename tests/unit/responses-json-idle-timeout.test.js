@@ -6,6 +6,7 @@ import { handleForcedSSEToJson } from "../../open-sse/handlers/chatCore/sseToJso
 import { FORMATS } from "../../open-sse/translator/formats.js";
 import { handleComboChat } from "../../open-sse/services/combo.js";
 
+vi.mock("@/lib/db/repos/pricingRepo.js", () => ({ createPriceResolver: async () => () => null }));
 vi.mock("@/lib/usageDb.js", () => ({
   appendRequestLog: vi.fn(async () => {}),
   saveRequestDetail: vi.fn(async () => {}),
@@ -51,6 +52,8 @@ describe("non-streaming Responses idle timeout", () => {
     stream.cancel.mockImplementation(() => new Promise(() => {}));
     const pending = handleForcedSSEToJson(jsonContext(stream, success));
 
+    // Таймер чтения запускается после асинхронной загрузки цен.
+    await vi.waitFor(() => expect(stream.body.locked).toBe(true));
     await vi.advanceTimersByTimeAsync(IDLE_MS);
     if (!stream.cancel.mock.calls.length) stream.close();
     const result = await pending;

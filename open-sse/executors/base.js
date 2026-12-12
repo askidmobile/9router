@@ -126,7 +126,7 @@ export class BaseExecutor {
     return { status: response.status, message: message ? prefix + message : `HTTP ${response.status}` };
   }
 
-  async execute({ model, body, stream, credentials, signal, log, proxyOptions = null, requestPolicy, providerOverrides = null, directFetch = null }) {
+  async execute({ model, body, stream, credentials, signal, log, proxyOptions = null, requestPolicy, providerOverrides = null, directFetch = null, retryBudget = null }) {
     throwIfAborted(signal);
     const fallbackCount = this.getFallbackCount();
     let lastError = null;
@@ -142,7 +142,7 @@ export class BaseExecutor {
     const tryRetry = async (urlIndex, statusKey, reason, response = null) => {
       throwIfAborted(signal);
       const retryCap = Number.isFinite(requestPolicy?.maxRetries) ? requestPolicy.maxRetries : Infinity;
-      if (retryCap <= 0) return false;
+      if (retryCap <= 0 || retryBudget?.remaining <= 0) return false;
       const allowedStatuses = requestPolicy?.retryStatuses;
       if (allowedStatuses && !allowedStatuses.includes(statusKey)) return false;
       const { attempts, delayMs } = resolveRetryEntry(retryConfig[statusKey]);
@@ -164,6 +164,7 @@ export class BaseExecutor {
       // Do not spend the remaining member window waiting for a retry.
       const deadlineAtMs = requestPolicy?.deadlineAtMs;
       if (Number.isFinite(deadlineAtMs) && Date.now() + waitMs >= deadlineAtMs) return false;
+      if (retryBudget) retryBudget.remaining--;
       retryAttemptsByUrl[urlIndex]++;
       log?.debug?.("RETRY", `${reason} retry ${retryAttemptsByUrl[urlIndex]}/${attempts} after ${waitMs / 1000}s`);
       await response?.body?.cancel?.().catch(() => {});

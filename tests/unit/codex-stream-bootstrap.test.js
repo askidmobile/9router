@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as proxyFetch from "../../open-sse/utils/proxyFetch.js";
 import { BaseExecutor } from "../../open-sse/executors/base.js";
 import { CodexExecutor } from "../../open-sse/executors/codex.js";
 
@@ -225,6 +226,45 @@ describe("Codex SSE bootstrap buffering", () => {
 // overload), forwarding the overload in-stream reached clients as an empty 200. The handshake is
 // held here too, and an overload is retried on the same account before a 503 is returned.
 describe("Codex stream release with a single eligible account", () => {
+  it.each([
+    { maxRetries: 0 },
+    { retryStatuses: [502] },
+    { deadlineAtMs: 1 },
+  ])("соблюдает политику повторов при перегрузке SSE %j", async (requestPolicy) => {
+    const executor = new CodexExecutor();
+    executor.config = { ...executor.config, retry: { 503: { attempts: 1, delayMs: 0 } } };
+    const base = mockUpstream(sseResponse(created, overload))
+      .mockResolvedValueOnce({ response: sseResponse(outputAdded, completed) });
+    const { response } = await executor.execute({ ...SINGLE_ACCOUNT_ARGS, requestPolicy });
+    expect(response.status).toBe(503);
+    expect(base).toHaveBeenCalledOnce();
+  });
+
+  it("засчитывает повтор HTTP и перегрузку SSE в один бюджет", async () => {
+    const executor = new CodexExecutor();
+    executor.config = { ...executor.config, retry: { 503: { attempts: 2, delayMs: 0 } } };
+    const fetch = vi.spyOn(proxyFetch, "proxyAwareFetch")
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(sseResponse(created, overload))
+      .mockResolvedValue(sseResponse(outputAdded, completed));
+    const { response } = await executor.execute({
+      ...SINGLE_ACCOUNT_ARGS, body: { input: "hi" }, model: "gpt-5", requestPolicy: { maxRetries: 1 },
+    });
+    expect(response.status).toBe(503);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("отменяет ожидание повторной попытки вместе с запросом", async () => {
+    const executor = new CodexExecutor();
+    executor.config = { ...executor.config, retry: { 503: { attempts: 1, delayMs: 10 } } };
+    const base = mockUpstream(sseResponse(created, overload))
+      .mockResolvedValueOnce({ response: sseResponse(outputAdded, completed) });
+    const controller = new AbortController();
+    const log = { debug: () => controller.abort() };
+    await expect(executor.execute({ ...SINGLE_ACCOUNT_ARGS, log, signal: controller.signal })).rejects.toMatchObject({ name: "AbortError" });
+    expect(base).toHaveBeenCalledOnce();
+  });
+
   it("retries the same account on an overload after the handshake and returns the retry's stream", async () => {
     const executor = new CodexExecutor();
     executor.config = { ...executor.config, retry: { 503: { attempts: 2, delayMs: 0 } } };

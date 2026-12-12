@@ -4,9 +4,14 @@ import "../translator/registerAll.js";
 const { execute, getPricing, createPriceResolver } = vi.hoisted(() => ({ execute: vi.fn(), getPricing: vi.fn(), createPriceResolver: vi.fn() }));
 vi.mock("@/lib/db/repos/pricingRepo.js", () => ({ getPricing, createPriceResolver }));
 vi.mock("../../open-sse/executors/index.js", () => ({
-  getExecutor: provider => ({ noAuth: true, execute: options => execute(provider, options) }),
+  getExecutor: provider => ({
+    noAuth: provider !== "codex",
+    refreshCredentials: async () => ({ accessToken: "renewed" }),
+    execute: options => execute(provider, options),
+  }),
 }));
 vi.mock("@/lib/usageDb.js", () => ({
+  recordModelOutcome: vi.fn(),
   trackPendingRequest: vi.fn(),
   appendRequestLog: vi.fn(async () => {}),
   saveRequestDetail: vi.fn(async () => {}),
@@ -19,6 +24,7 @@ vi.mock("../../open-sse/utils/requestLogger.js", () => ({
   }),
 }));
 
+const { recordModelOutcome } = await import("@/lib/usageDb.js");
 const { FORMATS } = await import("../../open-sse/translator/formats.js");
 const { handleChatCore } = await import("../../open-sse/handlers/chatCore.js");
 const { handleComboChat } = await import("../../open-sse/services/combo.js");
@@ -97,6 +103,43 @@ describe("client response identity through chatCore", () => {
     const body = await result.response.json();
     expect(result.response.headers.get("content-type")).toContain("application/json");
     expect(body).toMatchObject({ provider: "openai-compatible-primary", model: "gpt-4o-2024-08-06" });
+  });
+
+  it("учитывает таймаут чтения Responses один раз как 504", async () => {
+    vi.useFakeTimers();
+    try {
+      recordModelOutcome.mockClear();
+      respond('event: response.created\ndata: {"response":{"id":"test"}}\n\n', {
+        format: FORMATS.OPENAI_RESPONSES, stream: true, holdOpen: true,
+      });
+      const pending = request({ provider: "codex", model: "gpt-5", format: FORMATS.OPENAI_RESPONSES });
+      await vi.waitFor(() => expect(createPriceResolver).toHaveBeenCalled());
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(await pending).toMatchObject({ success: false, status: 504 });
+      expect(recordModelOutcome).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        provider: "codex", model: "gpt-5", status: 504, timeout: true,
+      }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("учитывает 504 до начала потока как таймаут", async () => {
+    recordModelOutcome.mockClear();
+    execute.mockResolvedValueOnce({ response: Response.json({ error: { message: "Timeout" } }, { status: 504 }) });
+    const result = await request({ provider: "codex", model: "gpt-5", format: FORMATS.OPENAI_RESPONSES });
+    expect(result.status).toBe(504);
+    expect(recordModelOutcome).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status: 504, timeout: true }));
+  });
+
+  it("после обновления токена возвращает таймаут Codex вместо прежнего 401", async () => {
+    recordModelOutcome.mockClear();
+    execute.mockResolvedValueOnce({ response: new Response(null, { status: 401 }) })
+      .mockResolvedValueOnce({ response: Response.json({ error: { message: "Timeout" } }, { status: 504 }) });
+    const result = await request({ provider: "codex", model: "gpt-5", format: FORMATS.OPENAI_RESPONSES });
+    expect(execute.mock.calls.map(([, args]) => args.clientRequestedStreaming)).toEqual([false, false]);
+    expect(result.status).toBe(504);
+    expect(recordModelOutcome).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status: 504, timeout: true }));
   });
 
   it("uses the executed model when upstream omits it", async () => {

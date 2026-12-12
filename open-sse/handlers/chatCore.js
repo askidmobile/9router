@@ -566,19 +566,17 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
               proxyOptions,
               providerOverrides,
             }));
-            if (retryResult.response.ok) {
-              providerResponse = retryResult.response;
-              providerUrl = retryResult.url;
-              finalBody = retryResult.transformedBody;
-              providerResponseFormat = retryResult.responseFormat || targetFormat;
-              if (requestPolicy?.strictCompletion) {
-                providerResponse = validateComboUpstreamResponse(providerResponse, {
-                  format: providerResponseFormat,
-                  // Транслятор удерживает маркер завершения за usage-трейлером: кадр
-                  // ошибки после finish должен дойти до него, а не уронить готовый ответ.
-                  holdFinish: sourceFormat === FORMATS.CLAUDE && providerResponseFormat === FORMATS.OPENAI,
-                });
-              }
+            providerResponse = retryResult.response;
+            providerUrl = retryResult.url;
+            finalBody = retryResult.transformedBody;
+            providerResponseFormat = retryResult.responseFormat || targetFormat;
+            if (requestPolicy?.strictCompletion && providerResponse.ok) {
+              providerResponse = validateComboUpstreamResponse(providerResponse, {
+                format: providerResponseFormat,
+                // Транслятор удерживает маркер завершения за usage-трейлером: кадр
+                // ошибки после finish должен дойти до него, а не уронить готовый ответ.
+                holdFinish: sourceFormat === FORMATS.CLAUDE && providerResponseFormat === FORMATS.OPENAI,
+              });
             }
           } catch { log?.warn?.("TOKEN", `${provider.toUpperCase()} | retry after refresh failed`); }
         } else {
@@ -600,6 +598,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
       trackDone(true);
       appendRequestLog({ model, provider, connectionId, status: `FAILED ${statusCode}` }).catch(() => { });
       recordOutcome({
+        timeout: statusCode === HTTP_STATUS.GATEWAY_TIMEOUT,
         provider, model, status: statusCode,
         latencyMs: Date.now() - requestStartTime,
         error: message,
@@ -648,11 +647,26 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     const sharedCtx = { provider, model, body, stream, translatedBody, finalBody, requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess, pxpipe: pxpipeSummary, reqTag, log, signal, trackDone, requestPolicy, providerLabel };
     const appendLog = (extra) => appendRequestLog({ model, provider, connectionId, ...extra }).catch(() => { });
 
+    // После успешных заголовков чтение тела ещё может закончиться ошибкой.
+    // Закрываем учёт до onComplete, чтобы он не записал второй исход с кодом 200.
+    const finishBufferedResponse = (result) => {
+      if (result.success === false) {
+        trackDone(true);
+        recordOutcome({
+          provider, model, status: result.status, error: result.error,
+          latencyMs: Date.now() - requestStartTime,
+          timeout: result.status === HTTP_STATUS.GATEWAY_TIMEOUT,
+        });
+      }
+      streamController.handleComplete();
+      return result;
+    };
+
     // Provider forced streaming but client wants JSON
     if (!clientRequestedStreaming && (providerRequiresStreaming || providerResponseFormat === FORMATS.OPENAI_RESPONSES)) {
       const result = await handleForcedSSEToJson({ ...sharedCtx, providerResponse, sourceFormat, targetFormat: providerResponseFormat, customToolNames, toolNamespaces, toolNameMap, trackDone, appendLog });
       throwIfAborted(signal);
-      if (result) { streamController.handleComplete(); return result; }
+      if (result) return finishBufferedResponse(result);
     }
 
     // A forced-stream provider may return JSON instead of SSE. The collector
@@ -661,8 +675,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     if (!stream || !clientRequestedStreaming) {
       const result = await handleNonStreamingResponse({ ...sharedCtx, providerResponse, sourceFormat, targetFormat: providerResponseFormat, reqLogger, toolNameMap, customToolNames, toolNamespaces, trackDone, appendLog });
       throwIfAborted(signal);
-      streamController.handleComplete();
-      return result;
+      return finishBufferedResponse(result);
     }
 
     // Streaming response
