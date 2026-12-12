@@ -1,3 +1,4 @@
+import { getKeyAccessContext } from "@/sse/services/keyAccess.js";
 import { PROVIDER_MODELS } from "@/shared/constants/models";
 
 /**
@@ -17,8 +18,10 @@ export async function OPTIONS() {
  * GET /v1beta/models - Gemini compatible models list
  * Returns models in Gemini API format
  */
-export async function GET() {
+export async function GET(request) {
   try {
+    const keyAccess = await getKeyAccessContext(request);
+    if (keyAccess?.denied) return keyAccess.denied;
     const models = [];
     const seen = new Set();
 

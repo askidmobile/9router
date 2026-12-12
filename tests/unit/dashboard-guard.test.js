@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
     body,
   })),
   getSettings: vi.fn(),
+  getApiKeyByKey: vi.fn(),
   validateApiKey: vi.fn(),
   getConsistentMachineId: vi.fn(),
   verifyDashboardAuthToken: vi.fn(),
@@ -19,6 +20,8 @@ vi.mock("next/server", () => ({
     redirect: vi.fn((url) => ({ status: 307, url })),
   },
 }));
+
+vi.mock("@/lib/db/repos/apiKeysRepo.js", () => ({ getApiKeyByKey: mocks.getApiKeyByKey }));
 
 vi.mock("@/lib/localDb", () => ({
   getSettings: mocks.getSettings,
@@ -130,6 +133,19 @@ describe("dashboard guard public LLM API access", () => {
 
     expect(response.status).toBe(401);
     expect(response.body.error).toBe("API key required for remote API access");
+  });
+
+  it("сообщает об истечении активного ключа без раскрытия имени", async () => {
+    mocks.getApiKeyByKey.mockResolvedValueOnce({ isActive: true, name: "private", expiresAt: "2000-01-01" });
+    const remote = request("/v1/messages", { host: "router.example.com", "x-api-key": "sk-old" });
+    const response = await proxy(remote);
+    expect(response.status).toBe(401);
+    expect(response.headers.get("x-should-retry")).toBe("false");
+    const { error } = await response.json();
+    expect(error.code).toBe("key_expired");
+    expect(error.message).not.toContain("private");
+    mocks.getApiKeyByKey.mockResolvedValueOnce({ isActive: false, expiresAt: "2000-01-01" });
+    expect((await proxy(remote)).body.error).toBe("API key required for remote API access");
   });
 
   it("allows remote /responses rewrite with a valid API key", async () => {

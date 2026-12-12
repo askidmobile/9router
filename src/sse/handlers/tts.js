@@ -1,3 +1,4 @@
+import { getExpiredKeyResponse } from "@/lib/auth/keyLimitResponse.js";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import {
   extractApiKey, isValidApiKey,
@@ -40,7 +41,7 @@ export async function handleTts(request) {
     const apiKey = extractApiKey(request);
     if (!apiKey) return errorResponse(HTTP_STATUS.UNAUTHORIZED, "Missing API key");
     const valid = await isValidApiKey(apiKey);
-    if (!valid) return errorResponse(HTTP_STATUS.UNAUTHORIZED, "Invalid API key");
+    if (!valid) return await getExpiredKeyResponse(apiKey) ?? errorResponse(HTTP_STATUS.UNAUTHORIZED, "Invalid API key");
   }
 
   if (!modelStr) return errorResponse(HTTP_STATUS.BAD_REQUEST, "Missing model");

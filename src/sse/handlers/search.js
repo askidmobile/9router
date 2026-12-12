@@ -1,3 +1,4 @@
+import { getExpiredKeyResponse } from "@/lib/auth/keyLimitResponse.js";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import {
   getProviderCredentials,
@@ -56,7 +57,7 @@ export async function handleSearch(request) {
     const valid = await isValidApiKey(apiKey);
     if (!valid) {
       log.warn("AUTH", "Invalid API key (requireApiKey=true)");
-      return errorResponse(HTTP_STATUS.UNAUTHORIZED, "Invalid API key");
+      return await getExpiredKeyResponse(apiKey) ?? errorResponse(HTTP_STATUS.UNAUTHORIZED, "Invalid API key");
     }
   }
 

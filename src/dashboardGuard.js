@@ -1,3 +1,4 @@
+import { getExpiredKeyResponse } from "@/lib/auth/keyLimitResponse.js";
 import { NextResponse } from "next/server";
 import { getSettings, validateApiKey } from "@/lib/localDb";
 import { getConsistentMachineId } from "@/shared/utils/machineId";
@@ -250,6 +251,8 @@ export async function proxy(request) {
 
   if (isPublicLlmApi(pathname)) {
     if (await canAccessPublicLlmApi(request)) return NextResponse.next();
+    const expired = await getExpiredKeyResponse(extractApiKey(request));
+    if (expired) return expired;
     return NextResponse.json({ error: "API key required for remote API access" }, { status: 401 });
   }
 

@@ -1,3 +1,4 @@
+import { getExpiredKeyResponse } from "@/lib/auth/keyLimitResponse.js";
 import { handleChat } from "@/sse/handlers/chat.js";
 import {
   clearAccountError,
@@ -190,7 +191,7 @@ async function validateGeminiNativeClientKey(request) {
 
   const valid = await isValidApiKey(apiKey);
   if (!valid) {
-    return Response.json({ error: { message: "Invalid API key" } }, { status: 401 });
+    return await getExpiredKeyResponse(apiKey) ?? Response.json({ error: { message: "Invalid API key" } }, { status: 401 });
   }
 
   return null;

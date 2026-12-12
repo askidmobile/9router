@@ -1,3 +1,4 @@
+import { getExpiredKeyResponse } from "@/lib/auth/keyLimitResponse.js";
 import "open-sse/index.js";
 
 import {
@@ -93,7 +94,7 @@ export async function handleChat(request, clientRawRequest = null, requestOption
     const valid = await isValidApiKey(apiKey);
     if (!valid) {
       log.warn("AUTH", "Invalid API key (requireApiKey=true)");
-      return errorResponse(HTTP_STATUS.UNAUTHORIZED, "Invalid API key");
+      return await getExpiredKeyResponse(apiKey) ?? errorResponse(HTTP_STATUS.UNAUTHORIZED, "Invalid API key");
     }
   }
 

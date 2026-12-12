@@ -26,6 +26,7 @@
 // The same context enforces per-key limits on ANY key (restricted or not): an
 // expired key gets 401, a key over its USD/token limit gets 429. Both carry
 // x-should-retry:false so SDK clients do not hammer a hard limit.
+import { expiredKeyResponse, keyLimitResponse } from "@/lib/auth/keyLimitResponse.js";
 import { getApiKeyByKey, getApiKeyPeriodUsage } from "@/lib/db/repos/apiKeysRepo.js";
 import { isKeyExpired, keyLimitStatus, formatLimitAmount } from "@/shared/utils/keyLimits.js";
 import { getCombos } from "@/lib/db/repos/combosRepo.js";
@@ -66,20 +67,12 @@ export function extractClientApiKey(request) {
   }
 }
 
-// OpenAI-compatible error body that Anthropic SDKs also parse (`type: "error"`).
-function keyLimitResponse(status, type, code, message, retryAfterSec) {
-  const headers = { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*", "x-should-retry": "false" };
-  if (retryAfterSec) headers["retry-after"] = String(retryAfterSec);
-  return new Response(JSON.stringify({ type: "error", error: { type, code, message } }), { status, headers });
-}
-
 /** 401 when the key is expired, 429 when it is over its limit, else null. */
 export async function checkKeyLimits(record, now = new Date()) {
   const name = record.name || record.id;
   if (isKeyExpired(record, now)) {
     log.warn("AUTH", `key-limits: key "${name}" expired at ${record.expiresAt}`);
-    return keyLimitResponse(HTTP_STATUS.UNAUTHORIZED, "authentication_error", "key_expired",
-      `API key "${name}" expired at ${record.expiresAt}.`);
+    return expiredKeyResponse();
   }
   if (!record.limit) return null;
   const status = keyLimitStatus(record, await getApiKeyPeriodUsage(record.key, record.limit.reset, now), now);

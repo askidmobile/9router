@@ -28,7 +28,7 @@ vi.mock("../../src/lib/db/repos/comboHealthRepo.js", () => ({
   },
 }));
 vi.mock("@/lib/localDb", () => ({
-  getSettings: async () => ({ requireApiKey: false, comboStrategy: "fallback" }),
+  getSettings: async () => ({ requireApiKey: fx.requireApiKey, comboStrategy: "fallback" }),
   getModelAliases: async () => ({}),
   getComboByName: async (name) => fx.combos.find((c) => c.name === name) || null,
   getProviderNodes: async () => [],
@@ -39,7 +39,7 @@ vi.mock("@/lib/localDb", () => ({
 }));
 vi.mock("@/lib/disabledModelsDb", () => ({ getDisabledModels: async () => ({}) }));
 vi.mock("@/lib/db/repos/combosRepo.js", () => ({ getCombos: async () => fx.combos }));
-vi.mock("@/lib/db/repos/apiKeysRepo.js", () => ({ getApiKeyByKey: async (k) => fx.keys[k] || null }));
+vi.mock("@/lib/db/repos/apiKeysRepo.js", () => ({ getApiKeyByKey: async (k) => fx.keys[k] || null, getApiKeyPeriodUsage: async () => ({ tokens: 100 }) }));
 vi.mock("@/lib/usageDb.js", () => ({ saveRequestUsage: vi.fn() }));
 vi.mock("@/sse/services/auth.js", () => ({
   getProviderCredentials: mocks.getProviderCredentials,
@@ -49,7 +49,7 @@ vi.mock("@/sse/services/auth.js", () => ({
     const a = request.headers.get("Authorization");
     return a?.startsWith("Bearer ") ? a.slice(7) : request.headers.get("x-api-key");
   },
-  isValidApiKey: async () => true,
+  isValidApiKey: async (key) => key !== "sk-expired",
 }));
 vi.mock("@/sse/services/tokenRefresh.js", () => ({
   checkAndRefreshToken: async (_p, c) => c,
@@ -88,7 +88,10 @@ const post = (path, body, k, extra = {}) => new Request(`http://localhost${path}
 beforeEach(() => {
   fx.health.clear();
   vi.clearAllMocks();
+  fx.requireApiKey = false;
   fx.keys = {
+    "sk-expired": { id: "old", isActive: true, expiresAt: "2000-01-01T00:00:00.000Z" },
+    "sk-capped": { id: "cap", isActive: true, limit: { type: "tokens", value: 100, reset: "daily" } },
     "sk-open": { id: "o", name: "open", isActive: true, access: { restricted: false, allow: [] } },
     "sk-combo": { id: "c", name: "combo", isActive: true, access: { restricted: true, allow: ["Main"] } },
     "sk-b": { id: "b", name: "b", isActive: true, access: { restricted: true, allow: ["openai/model-b"] } },
@@ -192,6 +195,15 @@ const handlers = [
   ), "gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts"],
 ];
 
+it.each([["chat", chat, "Main"], ...handlers])("%s возвращает причину отказа для просроченного ключа", async (_, call, model) => {
+  fx.requireApiKey = true;
+  const res = await call(model, "sk-expired");
+  expect(res.status).toBe(401);
+  expect(res.headers.get("x-should-retry")).toBe("false");
+  expect((await res.json()).error.code).toBe("key_expired");
+  expect(mocks.getProviderCredentials).not.toHaveBeenCalled();
+});
+
 describe.each(handlers)("%s handler is wired", (_name, call, allowed, denied) => {
   it("denies an unlisted model with 403 before any credential lookup", async () => {
     const r = await call(denied, "sk-media");
@@ -223,6 +235,19 @@ describe("video: a body without a readable model is denied for restricted keys",
 
 describe("/v1/models routes filter by key", () => {
   const list = async (k) => (await (await modelsRoute.GET(new Request("http://localhost/v1/models", { headers: auth(k) }))).json()).data.map((m) => m.id);
+
+  it.each([["sk-expired", 401, "key_expired"], ["sk-capped", 429, "quota_exceeded"]])(
+    "применяет срок и лимит до построения каталога для %s", async (key, status, code) => {
+      const beta = await import("../../src/app/api/v1beta/models/route.js");
+      const req = new Request("http://localhost/v1/models", { headers: auth(key) });
+      for (const res of [await modelsRoute.GET(req), await beta.GET(req),
+        await modelsKindRoute.GET(req, { params: Promise.resolve({ model: ["embedding"] }) })]) {
+        expect(res.status).toBe(status);
+        expect(res.headers.get("x-should-retry")).toBe("false");
+        expect((await res.json()).error.code).toBe(code);
+      }
+    }
+  );
 
   it("unrestricted sees the full catalog; restricted keys see only their entries", async () => {
     const all = await list("sk-open");
