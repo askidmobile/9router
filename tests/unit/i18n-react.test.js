@@ -7,7 +7,17 @@ afterEach(() => { vi.unstubAllGlobals(); vi.resetModules(); });
 
 it("publishes the initial locale only when its dictionary is ready", async () => {
   vi.stubGlobal("window", {});
-  vi.stubGlobal("document", { cookie: "locale=ru", body: {}, createTreeWalker: () => ({ nextNode: () => null }) });
+  const attrs = new Map([["aria-label", "Save models"]]);
+  const button = {
+    hasAttribute: (name) => attrs.has(name),
+    getAttribute: (name) => attrs.get(name),
+    setAttribute: (name, value) => attrs.set(name, value),
+  };
+  const querySelectorAll = (selector) => selector.includes("[aria-label]") ? [button] : [];
+  vi.stubGlobal("document", {
+    cookie: "locale=ru", body: { querySelectorAll }, querySelectorAll,
+    createTreeWalker: () => ({ nextNode: () => null }),
+  });
   vi.stubGlobal("NodeFilter", { SHOW_TEXT: 4 });
   vi.stubGlobal("MutationObserver", class { observe() {} });
   let resolveDictionary;
@@ -21,9 +31,11 @@ it("publishes the initial locale only when its dictionary is ready", async () =>
   resolveDictionary({ json: async () => ({ "Save models": "Сохранить модели" }) });
   await initialization;
   expect(snapshots).toEqual([["ru", "Сохранить модели"]]);
+  expect(attrs.get("aria-label")).toBe("Сохранить модели");
   document.cookie = "locale=en";
   await runtime.reloadTranslations();
   expect(snapshots.at(-1)).toEqual(["en", "Save models"]);
+  expect(attrs.get("aria-label")).toBe("Save models");
   unsubscribe();
 });
 
