@@ -31,9 +31,10 @@ export default {
       throw new Error(err?.error?.message || `OpenRouter TTS failed: ${res.status}`);
     }
 
-    if (responseFormat === "json") return responseToBase64(res, format);
+    if (responseFormat === "json") return { ...await responseToBase64(res, format), model: modelId };
 
     return {
+      model: modelId,
       success: true,
       response: new Response(res.body, {
         headers: {

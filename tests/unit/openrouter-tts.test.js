@@ -79,10 +79,20 @@ it("preserves the model/voice route and the JSON audio envelope", async () => {
   const response = await speech(ELEVEN + "/liam", { voice: "sarah", response_format: "json" });
 
   expect(response.status).toBe(200);
+  expect(response.headers.get("x-9router-provider")).toBe("openrouter");
+  expect(response.headers.get("x-9router-model")).toBe(ELEVEN);
   expect(await response.json()).toEqual({
+    provider: "openrouter", model: ELEVEN,
     audio: Buffer.from(AUDIO).toString("base64"), format: "mp3",
   });
   expect(requestBody()).toEqual({ model: ELEVEN, input: INPUT, voice: "liam", response_format: "mp3" });
+});
+
+it("отделяет голос от модели в заголовках бинарного ответа", async () => {
+  const response = await speech(ELEVEN + "/liam");
+  expect(response.headers.get("x-9router-model")).toBe(ELEVEN);
+  expect(requestBody().voice).toBe("liam");
+  expect(new Uint8Array(await response.arrayBuffer())).toEqual(AUDIO);
 });
 
 it("advertises the models and chooses a documented default voice when available", async () => {

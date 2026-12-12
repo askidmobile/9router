@@ -67,6 +67,47 @@ describe("apiKeys access columns: upgrade from the previous schema", () => {
     expect(backups.some((d) => d.startsWith(`schema-1-to-${SCHEMA_VERSION}`))).toBe(true);
   });
 
+  it("создаёт резервную копию схемы 2 до добавления лимитов и индекса", async () => {
+    writeLegacyDb(tempDir);
+    const old = new DatabaseSync(path.join(tempDir, "db", "data.sqlite"));
+    old.exec(`UPDATE _meta SET value = '2' WHERE key IN ('schemaVersion', 'backupSchemaVersion');
+      ALTER TABLE apiKeys ADD COLUMN accessRestricted INTEGER DEFAULT 0;
+      ALTER TABLE apiKeys ADD COLUMN accessAllow TEXT;
+      UPDATE apiKeys SET accessRestricted = 1, accessAllow = '["Main"]' WHERE id = 'k1'`);
+    old.close();
+
+    const { db, adapter } = await boot();
+    const backups = fs.readdirSync(path.join(tempDir, "db", "backups"));
+    expect(backups.some((name) => name.startsWith("schema-2-to-"))).toBe(true);
+    expect(adapter.all("PRAGMA index_list(usageHistory)").map((row) => row.name)).toContain("idx_uh_key_ts");
+    expect(await db.getApiKeyById("k1")).toMatchObject({
+      access: { restricted: true, allow: ["Main"] }, limit: null, expiresAt: null,
+    });
+  });
+
+  it("сохраняет при переносе лимит, срок и доступ, откатывает импорт с ошибкой", async () => {
+    writeLegacyDb(tempDir);
+    const { db } = await boot();
+    const fields = {
+      note: "тест", access: { restricted: true, allow: ["Main"] },
+      limit: { type: "tokens", value: 10000, reset: "daily" },
+      expiresAt: "2000-01-01T00:00:00.000Z",
+    };
+    await db.updateApiKey("k1", fields);
+    const dump = JSON.parse(JSON.stringify(await db.exportDb()));
+    await db.importDb(dump);
+    expect(await db.getApiKeyById("k1")).toMatchObject(fields);
+    expect(await db.validateApiKey("sk-legacy-one")).toBe(false);
+    for (const invalid of [{ limit: { ...fields.limit, value: -1 } }, { expiresAt: "invalid" }]) {
+      await expect(db.importDb({ ...dump, apiKeys: [{ ...dump.apiKeys[0], ...invalid }] })).rejects.toThrow(/apiKeys/);
+      expect(await db.getApiKeyById("k1")).toMatchObject(fields);
+      expect(await db.getApiKeys()).toHaveLength(2);
+    }
+    const legacy = dump.apiKeys.map(({ expiresAt, limit, ...key }) => key);
+    await db.importDb({ ...dump, apiKeys: legacy });
+    expect(await db.getApiKeyById("k1")).toMatchObject({ expiresAt: null, limit: null, access: fields.access });
+  });
+
   it("persists access through update, new keys default to unrestricted", async () => {
     writeLegacyDb(tempDir);
     const { db } = await boot();

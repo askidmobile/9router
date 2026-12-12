@@ -9,11 +9,11 @@ function limitFromColumns(row) {
   return { type: row.limitType, value: row.limitValue, reset: row.limitReset || "never" };
 }
 
-function limitToColumns(limit) {
+export function limitToColumns(limit) {
   return limit ? [limit.type, limit.value, limit.reset] : [null, null, null];
 }
 
-function rowToKey(row) {
+export function rowToKey(row) {
   if (!row) return null;
   return {
     id: row.id,

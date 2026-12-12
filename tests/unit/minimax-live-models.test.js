@@ -75,6 +75,8 @@ describe("MiniMax live discovery", () => {
     db.connection.providerSpecificData = { enabledModels: ["MiniMax-M4"] };
     const restricted = await buildModelsList(["llm"]);
     expect(restricted.some(({ id }) => id === "minimax/MiniMax-Newly-Listed")).toBe(false);
+    db.connection.providerSpecificData = { enabledModels: [] };
+    expect((await buildModelsList(["llm"])).some(({ id }) => id.startsWith("minimax/"))).toBe(false);
   });
 
   it("falls back to the static list when both endpoints fail on first use", async () => {

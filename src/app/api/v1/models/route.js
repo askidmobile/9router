@@ -649,10 +649,10 @@ export async function buildModelsList(kindFilter, options = {}) {
         rawModelIds = await withProxyContext(proxy, () => fetchCompatibleModelIds(conn));
       }
 
-      // CommandCode's static models are its offline fallback. For other providers
-      // keep the existing static/custom catalog precedence.
+      // Для MiniMax и Command Code статический список служит запасным.
+      // Явный выбор, в том числе пустой список, всегда имеет приоритет.
       const liveResolver = LIVE_MODEL_RESOLVERS[providerId];
-      if (liveResolver && !hasExplicitEnabledModels && (providerId === "commandcode" || (providerModels.length === 0 && customModelIds.length === 0))) {
+      if (liveResolver && !hasExplicitEnabledModels && (providerId === "commandcode" || providerId === "minimax" || (providerModels.length === 0 && customModelIds.length === 0))) {
         try {
           const proxy = await resolveConnectionProxyConfig(conn.providerSpecificData || {}, providerId);
           const live = await withProxyContext(proxy, () => liveResolver(conn));
