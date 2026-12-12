@@ -8,10 +8,12 @@ function ActionIcon({ onClick, title, label, className = "", alwaysVisible = fal
   return (
     <div className="relative shrink-0 group/btn">
       <button
+        type="button"
+        aria-label={title || label}
         onClick={onClick}
         title={title}
         disabled={disabled}
-        className={`rounded p-0.5 text-text-muted transition-opacity hover:bg-sidebar ${className} ${alwaysVisible ? "opacity-100" : "opacity-100 sm:opacity-0 sm:group-hover:opacity-100"}`}
+        className={`rounded p-0.5 text-text-muted transition-opacity hover:bg-sidebar ${className} ${alwaysVisible ? "opacity-100" : "opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"}`}
       >
         {children}
       </button>
@@ -55,11 +57,11 @@ export default function ModelRow({ model, fullModel, alias, copied, onCopy, test
               onClick={() => onCopy(displayModel, `model-${model.id}`)}
               label={copied === `model-${model.id}` ? "Copied!" : "Copy"}
             >
-              <span className="material-symbols-outlined text-[13px]">
+              <span className="material-symbols-outlined text-base">
                 {copied === `model-${model.id}` ? "check" : "content_copy"}
               </span>
             </ActionIcon>
-            {isFree && <span className="text-[10px] font-bold text-green-500 bg-green-500/10 px-1.5 py-0.5 rounded">FREE</span>}
+            {isFree && <span className="text-[10px] font-bold text-green-700 dark:text-green-400 bg-green-500/10 px-1.5 py-0.5 rounded">FREE</span>}
           </div>
           {/* Row 3 — capabilities, ctx/out/prices, configured */}
           {alias && (
@@ -84,7 +86,7 @@ export default function ModelRow({ model, fullModel, alias, copied, onCopy, test
               label={isTesting ? "Testing..." : "Test"}
               className="hover:text-primary"
             >
-              <span className="material-symbols-outlined text-[13px]" style={isTesting ? { animation: "spin 1s linear infinite" } : undefined}>
+              <span className="material-symbols-outlined text-base" style={isTesting ? { animation: "spin 1s linear infinite" } : undefined}>
                 {isTesting ? "progress_activity" : "science"}
               </span>
             </ActionIcon>
@@ -97,7 +99,7 @@ export default function ModelRow({ model, fullModel, alias, copied, onCopy, test
               alwaysVisible={!!hasOverride}
               className={hasOverride ? "text-primary" : "hover:text-primary"}
             >
-              <span className="material-symbols-outlined text-[13px]">tune</span>
+              <span className="material-symbols-outlined text-base">tune</span>
             </ActionIcon>
           )}
           {isCustom ? (
@@ -107,7 +109,7 @@ export default function ModelRow({ model, fullModel, alias, copied, onCopy, test
               label="Remove"
               className="hover:text-red-500"
             >
-              <span className="material-symbols-outlined text-[13px]">close</span>
+              <span className="material-symbols-outlined text-base">close</span>
             </ActionIcon>
           ) : onDisable ? (
             <ActionIcon
@@ -116,7 +118,7 @@ export default function ModelRow({ model, fullModel, alias, copied, onCopy, test
               label="Disable"
               className="hover:text-red-500"
             >
-              <span className="material-symbols-outlined text-[13px]">close</span>
+              <span className="material-symbols-outlined text-base">close</span>
             </ActionIcon>
           ) : null}
         </div>

@@ -128,7 +128,7 @@ export default function QuotaTable({
   const pageStart = sortedQuotas.length === 0 ? 0 : (page - 1) * PAGE_SIZE + 1;
   const pageEnd = Math.min(page * PAGE_SIZE, sortedQuotas.length);
 
-  const cellPad = compact ? "py-1 px-1.5" : "py-2 px-3";
+  const cellPad = compact ? "py-0.5 px-1.5" : "py-2 px-3";
   const nameText = compact ? "text-[11px]" : "text-sm";
   const resetPrimary = compact ? "text-[11px]" : "text-sm";
   const resetSecondary = compact ? "text-[10px] leading-tight" : "text-xs";
@@ -213,11 +213,18 @@ export default function QuotaTable({
               </div>
 
               {/* Progress + used/total */}
-              <div className={`col-span-2 row-start-2 min-w-0 flex-1 ${compact ? "space-y-1" : "space-y-1.5"}`}>
+              <div className={`col-span-2 row-start-2 min-w-0 flex-1 ${compact ? "space-y-0.5" : "space-y-1.5"}`}>
                 {!isUnlimited && !isAmount && (
-                <div className={`${compact ? "h-1" : "h-1.5"} rounded-full overflow-hidden border ${colors.bgLight} ${
-                  quota.remaining === 0 ? "border-black/10 dark:border-white/10" : "border-transparent"
-                }`}>
+                <div
+                  role="progressbar"
+                  aria-label={`${quota.name} remaining`}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={Math.max(0, Math.min(100, Math.round(quota.remaining)))}
+                  className={`${compact ? "h-1" : "h-1.5"} rounded-full overflow-hidden border ${colors.bgLight} ${
+                    quota.remaining === 0 ? "border-border" : "border-transparent"
+                  }`}
+                >
                   <div
                     className={`h-full transition-all duration-300 ${colors.bg}`}
                     style={{ width: `${Math.min(quota.remaining, 100)}%` }}
@@ -227,7 +234,7 @@ export default function QuotaTable({
 
                 <div className={`flex flex-wrap items-center justify-between gap-x-2 gap-y-1 min-w-0 ${compact ? "text-[10px]" : "text-xs"}`}>
                   <span
-                    className="min-w-0 text-text-muted [overflow-wrap:anywhere]"
+                    className="min-w-0 text-text-muted tabular-nums [overflow-wrap:anywhere]"
                     title={
                       isUnlimited
                         ? `${quota.used.toLocaleString()} ${quota.unit || ""} used · Unlimited`
@@ -242,12 +249,12 @@ export default function QuotaTable({
                       ? amountText
                       : `${quota.used.toLocaleString()} / ${(quota.total > 0 ? quota.total.toLocaleString() : "∞")} ${quota.unit || ""}`}
                   </span>
-                  <span className={`font-medium ${isUnlimited ? "text-green-600 dark:text-green-400" : isCreditBalance ? "text-blue-600 dark:text-blue-400" : colors.text} shrink-0`}>
+                  <span className={`font-medium tabular-nums ${isUnlimited ? "text-green-600 dark:text-green-400" : isCreditBalance ? "text-blue-600 dark:text-blue-400" : colors.text} shrink-0`}>
                     {isUnlimited ? "Unlimited" : isAmount ? "" : `${quota.remaining}%`}
                   </span>
                 </div>
-                {quota.detail && <div className="text-[10px] text-text-muted [overflow-wrap:anywhere]" title={quota.detail}>{quota.detail}</div>}
-                {quota.observedAt && <div className="text-[10px] text-text-muted [overflow-wrap:anywhere]" title={new Date(quota.observedAt).toLocaleString()}>Last response: {new Date(quota.observedAt).toLocaleTimeString()}</div>}
+                {quota.detail && <div className="text-[10px] text-text-muted tabular-nums [overflow-wrap:anywhere]" title={quota.detail}>{quota.detail}</div>}
+                {quota.observedAt && <div className="text-[10px] text-text-muted tabular-nums [overflow-wrap:anywhere]" title={new Date(quota.observedAt).toLocaleString()}>Last response: {new Date(quota.observedAt).toLocaleTimeString()}</div>}
               </div>
 
               {/* Reset time */}
@@ -313,7 +320,7 @@ export default function QuotaTable({
               type="button"
               onClick={() => setPage((currentPage) => Math.max(1, currentPage - 1))}
               disabled={page === 1}
-              className="flex h-6 items-center rounded-md border border-black/10 px-2 text-[10px] text-text-primary transition-colors hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:hover:bg-white/5"
+              className="flex h-8 items-center rounded-md border border-border px-2 text-[10px] text-text-primary tabular-nums transition-colors hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-white/5"
             >
               Prev
             </button>
@@ -321,7 +328,7 @@ export default function QuotaTable({
               type="button"
               onClick={() => setPage((currentPage) => Math.min(totalPages, currentPage + 1))}
               disabled={page === totalPages}
-              className="flex h-6 items-center rounded-md border border-black/10 px-2 text-[10px] text-text-primary transition-colors hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:hover:bg-white/5"
+              className="flex h-8 items-center rounded-md border border-border px-2 text-[10px] text-text-primary tabular-nums transition-colors hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-white/5"
             >
               Next
             </button>

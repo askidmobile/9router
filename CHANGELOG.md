@@ -1,5 +1,7 @@
 # Unreleased
 
+- В форк включён upstream v0.6.1 с сохранением маршрутизации, метаданных, цен, пользовательских моделей, квот и расписаний комбо.
+
 - **Мердж upstream v0.5.131**: влит целиком — вырезание `uniqueItems` из схем инструментов Codex и возврат расхода токенов для картинок, четыре формулировки квот в правилах остывания (`rate_limit_exceeded`, tokens/requests per minute, «exceeded your current quota»), `TokenType` в каталоге Kiro для API-ключей и внешнего IdP, приём изображений, видео и документов у GLM-5.4, объявленные возможности кастомных моделей на пути запроса, кастомные модели в селекторах по типу, провод Claude Code TLS для провайдера `claude`, речь xAI, поиск Desearch, исправления Mistral, Muse Web, Tailscale, TTS/STT и HuggingFace. Решения форка при мердже: повтор на умершем keep-alive сокете остался только для чтения (GET/HEAD без тела — упавший POST мог уже тарифицироваться), но распространён и на туннель через прокси; в общем построителе списка моделей (`buildStandardProviderModels`) сохранена наша подстановка имён, которые пользователь сохранил для моделей каталога. Новые тесты апстрима для речи xAI и картинок Codex приведены к нашему контракту метаданных ответа (`provider` и `model` в JSON и в событии `done`).
 
 - **Мердж upstream v0.5.128**: влит целиком — фильтры RTK для pytest и `go test`, Reconnect для OAuth-подключений, Jev System One в OpenCode Go, пулы деплойментов Azure, отпечаток Claude OAuth по CLI 2.1.337, переработка Antigravity (бюджет 429, готовность стрима по первому событию), переход Codex на другой аккаунт при перегрузке на старте, тарифы Claude по документации (запись кеша на 1 час ×2, длинный контекст Haiku 5.5), GLM-5.4, TLS-кривая `X25519:P-256:P-384` по умолчанию. Сохранены решения форка: порядок цены «своя → статика → models.dev» (ступень models.dev из каталога в `pricingRepo` не перенесена), возможности Command Code из каталога без общего fallback «1M/200k» (объявленный `maxOutput` для Command Code ограничен потолком шлюза 200000 — правка апстрима #5268, перенесённая на нашу архитектуру), наша система таймаутов и классификации сбоев в `base.js` (хук `beforeUpstreamRetry` добавлен и на путь html-interstitial), переписанный `getOllamaUsage`. Наш частичный бэкпорт сохранения имён свойств схемы Gemini заменён полным фиксом апстрима.
@@ -43,6 +45,28 @@
 - **Ollama quotas**: use the official API-key authenticated `/api/balance` for monthly included/purchased USD credits and legacy session/weekly remaining percentages and reset dates. Remove the settings-cookie prompt and HTML scraping; coalesce reads with a one-minute cache and respect balance-endpoint Retry-After. Document current plan concurrency separately from the router default.
 
 - **Routing**: pin chat conversations by dialogue prefix and enforce per-account parallel request limits (default 2), editable in Edit Connection. Spill saturated accounts to the next available account and release slots on stream completion, error or cancellation. Local capacity exhaustion does not freeze Combo providers.
+# v0.6.1 (2026-12-11)
+
+## Features
+- **Google AI Plan**: add the `google-ai-plan` (`gaip`) OAuth provider that serves Gemini 4 and Flash-Lite from a Google AI Ultra allowance through Gemini Interactions — PKCE + OIDC sign-in with a per-sign-in DPoP key bound to the refresh token, Gemini-shaped routing with thought signatures replayed across turns, a billing fence that sends only the plan bearer, Google's 429/403 error matrix, and a dashboard Test that probes the plan quota.
+- **OpenCode Go / Zen**: add OpenCode Console sign-in (device code) as a second auth mode next to API keys; tokens refresh through the Console and the access token is used as the inference bearer.
+- **MiniMax**: discover models live from the OpenAI and Anthropic model endpoints (cached 10 minutes per connection, static list as fallback), publish them in `/v1/models` with MiniMax's own output limits, and add MiniMax-M4 (1M context, 262144 output) plus M3.1 Flash to the API-key catalogs.
+- **API keys**: per-key usage limits in USD or tokens per period (daily/weekly/monthly) and optional expiry — `/v1` answers `401 key_expired` / `429 quota_exceeded` with `x-should-retry: false`; edit a key's name and note, and see a usage meter on each key row.
+- **TTS**: add Eleven v4 Turbo and Fish Audio Drama 3, and accept the voice from the request body.
+- **Dashboard**: liquid-glass restyle across usage, endpoint, provider, combo, quota and CLI tool screens with polished mobile layouts; provider status filter moved into the header; clear button on inputs; new connections prefilled with the next free `<provider> <n>` name; toggle media provider connections from their cards.
+- **i18n**: translate the Combos and Token Saver pages (vi, zh-CN, id, th), including placeholders, titles and aria labels.
+
+## Fixes
+- **Auth**: release a 429 lock as soon as a fresh usage read shows quota is back (reset or bought outside 9Router), and run Claude/Codex lock probes in the background while another account serves; 401/403 and soft failures keep the lock.
+- **Claude**: probe the live OAuth usage endpoint to clear locks reset in claude.ai or Claude Code (at most once per connection every 5 minutes), and clear model locks after the dashboard reset consumes a grant.
+- **Token Saver**: keep the Claude Code identity block first on single-block system prompts so OAuth-backed Anthropic nodes stop 429-locking Opus/Sonnet.
+- **Codex**: hold the Responses handshake through `response.metadata` so an in-stream overload fails over or returns a real 503 instead of an empty 200; strip regex lookahead/lookbehind from tool schema `pattern` that Codex rejects.
+- **Responses**: time out stalled upstream SSE while buffering a JSON reply and return a routable 504 so combos fall back (default 120s, `RESPONSES_JSON_IDLE_TIMEOUT_MS`).
+- **OpenRouter**: route TTS through `/api/v1/audio/speech` and return the binary audio with the upstream content type.
+- **OpenCode Go**: omit `stop` when forwarding requests to Muse Ember 1.1 Free so the upstream accepts clients that send stop sequences.
+- **Headroom**: resolve the pipx venv before probing so extras detection and install target the right Python, and handle paths with spaces.
+- **Security**: bump node-forge, dompurify, ws, cross-spawn and minimatch to patched versions; `npm audit` is clean for root and CLI.
+
 # v0.5.131 (2026-12-09)
 
 ## Features
