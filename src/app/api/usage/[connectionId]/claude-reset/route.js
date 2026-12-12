@@ -1,9 +1,10 @@
 // Ensure proxyFetch is loaded to patch globalThis.fetch
 import "open-sse/index.js";
 
-import { getProviderConnectionById, updateProviderConnection } from "@/lib/localDb";
+import { getProviderConnectionById } from "@/lib/localDb";
 import { consumeClaudeResetGrant } from "open-sse/services/usage.js";
-import { buildClearModelLocksUpdate } from "open-sse/services/accountFallback.js";
+import { getClaudeUsage } from "open-sse/services/usage/claude.js";
+import { releaseRateLimitFromUsage } from "@/sse/services/quotaRecovery.js";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { refreshAndUpdateCredentials } from "../route.js";
 
@@ -29,16 +30,16 @@ export async function POST(request, { params }) {
     };
 
     ({ connection } = await refreshAndUpdateCredentials(connection, false, proxyOptions));
+    const resetStartedAt = Date.now();
     const result = await consumeClaudeResetGrant(connection.accessToken, grantId, proxyOptions);
 
     if (result.ok) {
       try {
-        // A consumed reset grant frees the Claude windows immediately; drop the
-        // stored model locks so requests do not wait for the old reset deadline.
-        await updateProviderConnection(connection.id, {
-          testStatus: "active",
-          ...buildClearModelLocksUpdate(connection),
-        });
+        // Сброс может освободить лишь часть окон. Повторно сам сброс не вызываем.
+        if (Number(connection.errorCode) === 429) {
+          const usage = await getClaudeUsage(connection.accessToken, proxyOptions, { force: true });
+          await releaseRateLimitFromUsage(connection.id, usage, resetStartedAt);
+        }
       } catch (error) {
         console.warn(`[Claude Reset] failed to clear local locks: ${error.message}`);
       }

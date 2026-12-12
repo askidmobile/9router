@@ -7,6 +7,14 @@ vi.mock("../../open-sse/utils/proxyFetch.js", () => ({ proxyAwareFetch }));
 describe("Codex usage windows", () => {
   beforeEach(() => vi.clearAllMocks());
 
+  it("отличает отсутствие сведений о лимите от явного разрешения", async () => {
+    const { getCodexUsage } = await import("../../open-sse/services/usage/codex.js");
+    proxyAwareFetch.mockResolvedValueOnce(Response.json({ plan_type: "team" }));
+    expect((await getCodexUsage("token")).limitReached).toBeNull();
+    proxyAwareFetch.mockResolvedValueOnce(Response.json({ rate_limit: { limit_reached: false } }));
+    expect((await getCodexUsage("token")).limitReached).toBe(false);
+  });
+
   it("preserves upstream window duration so consumers can label 5h and 7d correctly", async () => {
     proxyAwareFetch.mockResolvedValue({
       ok: true,

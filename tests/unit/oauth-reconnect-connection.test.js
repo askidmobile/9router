@@ -82,6 +82,16 @@ async function seedExpired(provider, name, priority) {
   return conn;
 }
 
+it("отклоняет устаревшее снятие блокировки внутри транзакции SQLite", async () => {
+  const conn = await seedExpired("codex", "quota-race", 1);
+  const newer = { errorCode: 403, modelLock_test: "2099-01-01T00:00:00.000Z" };
+  await db.updateProviderConnection(conn.id, newer);
+  const ignored = await db.updateProviderConnection(conn.id, { testStatus: "active" }, row => row.errorCode === 429);
+  expect(ignored).toBeNull();
+  expect(await db.getProviderConnectionById(conn.id)).toMatchObject(newer);
+  await db.deleteProviderConnection(conn.id);
+});
+
 describe("OAuth reconnect keeps the existing connection", () => {
   it("/exchange with reconnectConnectionId refreshes tokens in place", async () => {
     const old = await seedExpired("claude", "QUI21 - work", 3);

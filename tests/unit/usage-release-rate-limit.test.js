@@ -72,7 +72,7 @@ describe("releaseRateLimitFromUsage", () => {
   it("unlocks a 429 account when usage shows quota left", async () => {
     mocks.getProviderConnectionById.mockResolvedValue(limited());
     expect(await releaseRateLimitFromUsage("acc-1", percentQuota(40), READ_STARTED)).toBe(true);
-    expect(mocks.updateProviderConnection).toHaveBeenCalledWith("acc-1", { "modelLock_glm-5": null, ...CLEARED_STATUS });
+    expect(mocks.updateProviderConnection).toHaveBeenCalledWith("acc-1", { "modelLock_glm-5": null, ...CLEARED_STATUS }, expect.any(Function));
   });
 
   it("reads used/total windows too", async () => {
@@ -96,7 +96,7 @@ describe("releaseRateLimitFromUsage", () => {
   it("clears a stale 429 status whose lock already expired", async () => {
     mocks.getProviderConnectionById.mockResolvedValue(limited({ "modelLock_glm-5": at(-MIN) }));
     expect(await releaseRateLimitFromUsage("acc-1", percentQuota(40), READ_STARTED)).toBe(true);
-    expect(mocks.updateProviderConnection).toHaveBeenCalledWith("acc-1", { "modelLock_glm-5": null, ...CLEARED_STATUS });
+    expect(mocks.updateProviderConnection).toHaveBeenCalledWith("acc-1", { "modelLock_glm-5": null, ...CLEARED_STATUS }, expect.any(Function));
   });
 
   it("uses limitReached for Codex", async () => {
@@ -119,7 +119,7 @@ describe("releaseRateLimitFromUsage", () => {
     mocks.getProviderConnectionById.mockResolvedValue(claude);
     expect(await releaseRateLimitFromUsage("acc-1", claudeUsage(100), READ_STARTED)).toBe(true);
     // Fable weekly still exhausted: its lock and the error status stay
-    expect(mocks.updateProviderConnection).toHaveBeenCalledWith("acc-1", { "modelLock_claude-sonnet-5-5": null });
+    expect(mocks.updateProviderConnection).toHaveBeenCalledWith("acc-1", { "modelLock_claude-sonnet-5-5": null }, expect.any(Function));
   });
 });
 

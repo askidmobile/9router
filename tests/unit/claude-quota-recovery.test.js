@@ -91,6 +91,7 @@ function healthyUsage(overrides = {}) {
 beforeEach(() => {
   vi.resetModules();
   vi.clearAllMocks();
+  mocks.getProviderConnectionById.mockResolvedValue(lockedConnection());
   mocks.resolveConnectionProxyConfig.mockResolvedValue({});
   mocks.getSettings.mockResolvedValue({ providerStrategies: {} });
   mocks.refreshAndUpdateCredentials.mockImplementation(async (connection) => ({ connection, refreshed: false }));
@@ -114,6 +115,11 @@ describe("isClaudeUsageAvailable", () => {
     expect(isClaudeUsageAvailable(opusExhausted, "claude-opus-5-5")).toBe(false);
     expect(isClaudeUsageAvailable(opusExhausted, "claude-sonnet-5-5")).toBe(true);
     expect(isClaudeUsageAvailable(opusExhausted, null)).toBe(false);
+  });
+
+  it("не считает квоту другого семейства признаком доступности Opus", async () => {
+    const { isClaudeUsageAvailable } = await import("@/sse/services/claudeQuotaRecovery.js");
+    expect(isClaudeUsageAvailable({ plan: "Claude Code", quotas: { "weekly sonnet (7d)": { used: 10 } } }, MODEL)).toBe(false);
   });
 
   it("returns false for soft-failure or non-OAuth payloads", async () => {
@@ -140,7 +146,28 @@ describe("Claude usage lock recovery", () => {
     expect(mocks.updateProviderConnection).toHaveBeenCalledWith("claude-1", expect.objectContaining({
       testStatus: "active",
       [`modelLock_${MODEL}`]: null,
-    }));
+    }), expect.any(Function));
+  });
+
+  it("снимает блокировку Sonnet, сохраняя исчерпанную квоту Opus", async () => {
+    const conn = lockedConnection({ "modelLock_claude-sonnet-5-5": LOCK_UNTIL });
+    mocks.getProviderConnections.mockResolvedValue([conn]);
+    mocks.getProviderConnectionById.mockResolvedValue(conn);
+    mocks.getClaudeUsage.mockResolvedValue(healthyUsage({ "weekly opus (7d)": { used: 100, remainingPercentage: 0 } }));
+    const { recoverClaudeRateLimitLocks } = await import("@/sse/services/claudeQuotaRecovery.js");
+
+    expect(await recoverClaudeRateLimitLocks("claude", "claude-sonnet-5-5")).toBe(true);
+    expect(mocks.updateProviderConnection).toHaveBeenCalledWith(conn.id, { "modelLock_claude-sonnet-5-5": null }, expect.any(Function));
+  });
+
+  it("сохраняет новую ошибку 429, возникшую во время запроса квот", async () => {
+    mocks.getProviderConnections.mockResolvedValue([lockedConnection()]);
+    mocks.getProviderConnectionById.mockResolvedValue(lockedConnection({ lastErrorAt: LOCK_UNTIL }));
+    mocks.getClaudeUsage.mockResolvedValue(healthyUsage());
+    const { recoverClaudeRateLimitLocks } = await import("@/sse/services/claudeQuotaRecovery.js");
+
+    expect(await recoverClaudeRateLimitLocks("claude", MODEL)).toBe(false);
+    expect(mocks.updateProviderConnection).not.toHaveBeenCalled();
   });
 
   it("keeps the lock while upstream still reports 100% utilization", async () => {
@@ -198,7 +225,7 @@ describe("Claude usage lock recovery", () => {
     expect(credentials).toMatchObject({ connectionId: "claude-1", availableAccountCount: 1 });
     expect(mocks.updateProviderConnection).toHaveBeenCalledWith("claude-1", expect.objectContaining({
       testStatus: "active",
-    }));
+    }), expect.any(Function));
   });
 });
 
@@ -206,6 +233,7 @@ describe("Claude reset grant route", () => {
   it("clears local model locks after a successful reset grant consume", async () => {
     const locked = lockedConnection();
     mocks.getProviderConnectionById.mockResolvedValue(locked);
+    mocks.getClaudeUsage.mockResolvedValue(healthyUsage());
     mocks.consumeClaudeResetGrant.mockResolvedValue({ ok: true, status: 200, result: "reset", resetsLeft: 0 });
 
     const { POST } = await import("@/app/api/usage/[connectionId]/claude-reset/route.js");
@@ -220,7 +248,19 @@ describe("Claude reset grant route", () => {
     expect(mocks.updateProviderConnection).toHaveBeenCalledWith("claude-1", expect.objectContaining({
       testStatus: "active",
       [`modelLock_${MODEL}`]: null,
-    }));
+    }), expect.any(Function));
+  });
+
+  it("после сброса оставляет блокировку, пока Opus исчерпан", async () => {
+    mocks.consumeClaudeResetGrant.mockResolvedValue({ ok: true, status: 200, result: "reset" });
+    mocks.getClaudeUsage.mockResolvedValue(healthyUsage({ "weekly opus (7d)": { used: 100 } }));
+    const { POST } = await import("@/app/api/usage/[connectionId]/claude-reset/route.js");
+    const req = new Request("http://localhost/api/usage/claude-1/claude-reset", {
+      method: "POST", body: JSON.stringify({ grantId: "g1" }),
+    });
+    const res = await POST(req, { params: Promise.resolve({ connectionId: "claude-1" }) });
+    expect(res.status).toBe(200);
+    expect(mocks.updateProviderConnection).not.toHaveBeenCalled();
   });
 
   it("does not clear locks when reset grant consume fails", async () => {

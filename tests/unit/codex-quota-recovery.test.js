@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
+  getProviderConnectionById: vi.fn(),
   getProviderConnections: vi.fn(),
   updateProviderConnection: vi.fn(),
   getSettings: vi.fn(),
@@ -10,6 +11,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/localDb", () => ({
+  getProviderConnectionById: mocks.getProviderConnectionById,
   getProviderConnections: mocks.getProviderConnections,
   updateProviderConnection: mocks.updateProviderConnection,
   getSettings: mocks.getSettings,
@@ -73,6 +75,7 @@ function clearedConnection(connection) {
 beforeEach(() => {
   vi.resetModules();
   vi.clearAllMocks();
+  mocks.getProviderConnectionById.mockResolvedValue(lockedConnection());
   mocks.resolveConnectionProxyConfig.mockResolvedValue({});
   mocks.getSettings.mockResolvedValue({ providerStrategies: {} });
   mocks.refreshAndUpdateCredentials.mockImplementation(async (connection) => ({ connection, refreshed: false }));
@@ -91,7 +94,17 @@ describe("Codex usage lock recovery", () => {
     expect(mocks.updateProviderConnection).toHaveBeenCalledWith("codex-1", expect.objectContaining({
       testStatus: "active",
       [`modelLock_${MODEL}`]: null,
-    }));
+    }), expect.any(Function));
+  });
+
+  it("не стирает 403, полученную во время проверки квоты", async () => {
+    mocks.getProviderConnections.mockResolvedValue([lockedConnection()]);
+    mocks.getProviderConnectionById.mockResolvedValue(lockedConnection({ errorCode: 403 }));
+    mocks.getCodexUsage.mockResolvedValue({ limitReached: false, quotas: { session: { used: 10 } } });
+    const { recoverCodexRateLimitLocks } = await import("@/sse/services/codexQuotaRecovery.js");
+
+    expect(await recoverCodexRateLimitLocks("codex", MODEL)).toBe(false);
+    expect(mocks.updateProviderConnection).not.toHaveBeenCalled();
   });
 
   it("keeps the lock while upstream still reports the limit", async () => {
@@ -114,7 +127,7 @@ describe("Codex usage lock recovery", () => {
     expect(mocks.updateProviderConnection).not.toHaveBeenCalled();
   });
 
-  it("does not probe the same connection more than once per minute", async () => {
+  it("does not probe the same connection more than once per three minutes", async () => {
     mocks.getProviderConnections.mockResolvedValue([lockedConnection()]);
     mocks.getCodexUsage.mockResolvedValue({ limitReached: true });
 
@@ -149,7 +162,7 @@ describe("Codex usage lock recovery", () => {
       .mockResolvedValueOnce([locked])            // first selection: all locked
       .mockResolvedValueOnce([locked])            // recovery reads the lock
       .mockResolvedValue([clearedConnection(locked)]); // second selection: unlocked
-    mocks.getCodexUsage.mockResolvedValue({ limitReached: false });
+    mocks.getCodexUsage.mockResolvedValue({ limitReached: false, quotas: { session: { used: 10 } } });
 
     const { getProviderCredentials } = await import("@/sse/services/auth.js");
     const credentials = await getProviderCredentials("codex", null, MODEL);
@@ -157,6 +170,6 @@ describe("Codex usage lock recovery", () => {
     expect(credentials).toMatchObject({ connectionId: "codex-1", availableAccountCount: 1 });
     expect(mocks.updateProviderConnection).toHaveBeenCalledWith("codex-1", expect.objectContaining({
       testStatus: "active",
-    }));
+    }), expect.any(Function));
   });
 });

@@ -9,11 +9,13 @@
  * exhausted and clear the stale lock when it is not.
  */
 
-import { getProviderConnections, updateProviderConnection } from "@/lib/localDb";
+import { getProviderConnections } from "@/lib/localDb";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
-import { isModelLockActive, buildClearModelLocksUpdate } from "open-sse/services/accountFallback.js";
+import { isModelLockActive } from "open-sse/services/accountFallback.js";
 import { getClaudeUsage } from "open-sse/services/usage/claude.js";
 import { refreshAndUpdateCredentials } from "@/app/api/usage/[connectionId]/route.js";
+import { releaseRateLimitFromUsage } from "./quotaRecovery.js";
+export { isClaudeUsageAvailable } from "./quotaRecovery.js";
 import * as log from "../utils/logger.js";
 
 // A genuinely limited account keeps failing requests, so cap the probes at one
@@ -32,50 +34,7 @@ function buildProxyOptions(config) {
   };
 }
 
-function isWindowExhausted(window) {
-  if (!window || typeof window !== "object") return false;
-  if (typeof window.used === "number") return window.used >= 100;
-  if (typeof window.remainingPercentage === "number") return window.remainingPercentage <= 0;
-  return false;
-}
-
-/**
- * Return true only when a live Claude OAuth usage payload explicitly shows
- * capacity available for the requested model (all applicable windows < 100%).
- * Any error payload or missing quota data returns false so the lock stays.
- * @param {object|null|undefined} usage
- * @param {string|null} model
- * @returns {boolean}
- */
-export function isClaudeUsageAvailable(usage, model = null) {
-  if (usage?.plan !== "Claude Code") return false;
-  const quotas = usage?.quotas;
-  if (!quotas || typeof quotas !== "object") return false;
-
-  const entries = Object.entries(quotas).filter(([, w]) =>
-    w && typeof w === "object" && (typeof w.used === "number" || typeof w.remainingPercentage === "number")
-  );
-  if (entries.length === 0) return false;
-
-  if (isWindowExhausted(quotas["session (5h)"])) return false;
-  if (isWindowExhausted(quotas["weekly (7d)"])) return false;
-
-  const lowerModel = model ? String(model).toLowerCase() : null;
-  for (const [key, window] of entries) {
-    const match = key.match(/^weekly (.+) \(7d\)$/);
-    if (!match) continue;
-    const family = match[1].trim().toLowerCase();
-    // When a model is specified, only block on a matching model-scoped weekly
-    // window; for an account-level lock (model === null), require every window.
-    if (!lowerModel || lowerModel.includes(family)) {
-      if (isWindowExhausted(window)) return false;
-    }
-  }
-
-  return true;
-}
-
-async function probeConnection(conn, model) {
+async function probeConnection(conn) {
   let connection = conn;
   try {
     const proxyConfig = await resolveConnectionProxyConfig(connection.providerSpecificData || {});
@@ -89,15 +48,9 @@ async function probeConnection(conn, model) {
     }
     if (!connection.accessToken) return false;
 
+    const readStartedAt = Date.now();
     const usage = await getClaudeUsage(connection.accessToken, proxyOptions, { force: true });
-    if (!isClaudeUsageAvailable(usage, model)) return false;
-
-    await updateProviderConnection(connection.id, {
-      testStatus: "active",
-      ...buildClearModelLocksUpdate(connection),
-    });
-    log.info("AUTH", `claude | upstream usage reset detected, cleared locks for ${connection.id?.slice(0, 8)}`);
-    return true;
+    return await releaseRateLimitFromUsage(connection.id, usage, readStartedAt);
   } catch (error) {
     log.debug("AUTH", `claude | usage recovery probe failed: ${error.message}`);
     return false;
@@ -130,7 +83,7 @@ export async function recoverClaudeRateLimitLocks(providerId, model) {
       if (now - (probeTimes.get(conn.id) || 0) < PROBE_TTL_MS) continue;
       // Claim the slot before awaiting so concurrent requests share one probe.
       probeTimes.set(conn.id, now);
-      if (await probeConnection(conn, model)) recovered = true;
+      if (await probeConnection(conn)) recovered = true;
     }
     return recovered;
   } catch (error) {

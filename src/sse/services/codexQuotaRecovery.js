@@ -9,11 +9,12 @@
  * force and clear the stale lock when it is not.
  */
 
-import { getProviderConnections, updateProviderConnection } from "@/lib/localDb";
+import { getProviderConnections } from "@/lib/localDb";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
-import { isModelLockActive, buildClearModelLocksUpdate } from "open-sse/services/accountFallback.js";
+import { isModelLockActive } from "open-sse/services/accountFallback.js";
 import { getCodexUsage } from "open-sse/services/usage.js";
 import { refreshAndUpdateCredentials } from "@/app/api/usage/[connectionId]/route.js";
+import { releaseRateLimitFromUsage } from "./quotaRecovery.js";
 import * as log from "../utils/logger.js";
 
 // A genuinely limited account keeps failing requests, so cap the probes at one
@@ -45,17 +46,9 @@ async function probeConnection(conn) {
     }
     if (!connection.accessToken) return false;
 
+    const readStartedAt = Date.now();
     const usage = await getCodexUsage(connection.accessToken, proxyOptions);
-    // A non-OK usage response carries a message, not limitReached. Treat any
-    // answer other than an explicit "not limited" as a reason to keep the lock.
-    if (usage?.limitReached !== false) return false;
-
-    await updateProviderConnection(connection.id, {
-      testStatus: "active",
-      ...buildClearModelLocksUpdate(connection),
-    });
-    log.info("AUTH", `codex | upstream usage reset detected, cleared locks for ${connection.id?.slice(0, 8)}`);
-    return true;
+    return await releaseRateLimitFromUsage(connection.id, usage, readStartedAt);
   } catch (error) {
     log.debug("AUTH", `codex | usage recovery probe failed: ${error.message}`);
     return false;
