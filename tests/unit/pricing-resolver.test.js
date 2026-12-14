@@ -110,16 +110,18 @@ describe("createPriceResolver / resolvePricingWithSource", () => {
   });
 
   it("models.dev подключается, когда своих цен нет (source 'models.dev')", async () => {
-    // "gpt-6.2-sol" нет ни в MODEL_PRICING, ни в PATTERN_PRICING — статика
-    // молчит, и резервная цена должна прийти из models.dev.
-    h.lookup = (id) => (id === "gpt-6.2-sol" ? { input: 2, output: 10, cached: 0.1 } : null);
-    const { pricing, source } = await repo.resolvePricingWithSource("relayfast", "gpt-6.2-sol");
+    // У модели-фиксницы нет ни своей цены, ни записи в MODEL_PRICING /
+    // PATTERN_PRICING (реальный id нельзя: каноническая таблица апстрима
+    // пополняется, и gpt-6.2-sol с v0.6.2 уже решается статикой) — резервная
+    // цена должна прийти из models.dev.
+    h.lookup = (id) => (id === "fixture-no-static-model" ? { input: 2, output: 10, cached: 0.1 } : null);
+    const { pricing, source } = await repo.resolvePricingWithSource("relayfast", "fixture-no-static-model");
     expect(pricing).toEqual({ input: 2, output: 10, cached: 0.1 });
     expect(source).toBe("models.dev");
 
     // Приоритет: своя цена провайдера перекрывает models.dev.
-    await db.updatePricing({ relayfast: { "gpt-6.2-sol": { input: 7, output: 8 } } });
-    const own = await repo.resolvePricingWithSource("relayfast", "gpt-6.2-sol");
+    await db.updatePricing({ relayfast: { "fixture-no-static-model": { input: 7, output: 8 } } });
+    const own = await repo.resolvePricingWithSource("relayfast", "fixture-no-static-model");
     expect(own).toEqual({ pricing: { input: 7, output: 8 }, source: "pricing" });
   });
 
@@ -148,8 +150,8 @@ describe("createPriceResolver / resolvePricingWithSource", () => {
     expect(free.pricing).toEqual({ input: 0, output: 0, cached: 0, reasoning: 0, cache_creation: 0 });
 
     // Своих цен нет → tiers models.dev.
-    h.lookup = (id) => (id === "gpt-6.2-sol" ? { input: 2, output: 10 } : null);
-    const md = await repo.resolvePricingWithSource(undefined, "gpt-6.2-sol");
+    h.lookup = (id) => (id === "fixture-no-static-model" ? { input: 2, output: 10 } : null);
+    const md = await repo.resolvePricingWithSource(undefined, "fixture-no-static-model");
     expect(md).toEqual({ pricing: { input: 2, output: 10 }, source: "models.dev" });
 
     // И совсем ничего — null/null.
