@@ -1121,6 +1121,8 @@
       "url": "https://opencode.ai/inference/go/v1/usage"
     },
     "format": "openai",
+    "clientId": "opencode-cli",
+    "tokenUrl": "https://opencode.ai/console/auth/device/token",
     "transports": [
       {
         "format": "openai",
@@ -1161,6 +1163,8 @@
       "url": "https://opencode.ai/zen/v1/usage"
     },
     "format": "openai",
+    "clientId": "opencode-cli",
+    "tokenUrl": "https://opencode.ai/console/auth/device/token",
     "transports": [
       {
         "format": "openai",
@@ -1696,6 +1700,9 @@
     "headers": {
       "User-Agent": "opencode/2.5.1"
     },
+    "usage": {
+      "quotaBaseUrl": "https://generativelanguage.googleapis.com/v1alpha/models"
+    },
     "retry": {
       "403": {
         "attempts": 4
@@ -1716,5 +1723,15 @@
     "clientId": "680186431664-n77kagmc2shlutibutg718vdv027dpl1.apps.googleusercontent.com",
     "clientSecret": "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",
     "tokenUrl": "https://oauth2.googleapis.com/token"
+  },
+  "chatgpt": {
+    "baseUrl": "https://api.openai.com/v1/responses",
+    "format": "openai-responses",
+    "forceStream": true,
+    "headers": {
+      "User-Agent": "9Router"
+    },
+    "clientId": "dynamic_agent_client",
+    "tokenUrl": "https://auth.openai.com/api/accounts/oauth/token"
   }
 }

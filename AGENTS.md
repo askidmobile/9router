@@ -26,7 +26,7 @@
 - Возможности моделей Command Code — из каталога, с потолком вывода `COMMANDCODE_OUTPUT_CAP` (`open-sse/providers/capabilities.js`), без общего fallback «1M/200k».
 - Система таймаутов и классификации сбоев: `open-sse/executors/base.js`, `src/sse/handlers/chat.js`.
 - Таблица квот `ProviderLimits`: доступность считается через `isQuotaEntryDepleted` (`utils.js`), а не через долю использованного.
-- Собственные провайдеры и правки реестра: после мерджа запускать `tests/__baseline__/verify-*.mjs` (`snapshot-providers.mjs` не проверяет, а перезаписывает снимок). Красный `verify-providers.mjs` после мерджа, где апстрим менял реестр, — сверить с `master` до мерджа и, если расхождение только от апстрима, переснять снимок отдельным коммитом.
+- Собственные провайдеры и правки реестра: после мерджа запускать `tests/__baseline__/verify-*.mjs` (`snapshot-providers.mjs` не проверяет, а перезаписывает снимок). Красные `verify-providers.mjs` и `verify-alias.mjs` после мерджа, где апстрим менял реестр, — сверить с `master` до мерджа и, если расхождение только от апстрима, переснять снимки отдельным коммитом: реестр — `snapshot-providers.mjs`, алиасы — `verify-alias.mjs --snapshot`.
 
 ## Тесты
 
