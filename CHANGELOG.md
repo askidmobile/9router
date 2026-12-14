@@ -1,5 +1,7 @@
 # Unreleased
 
+- В форк включён upstream v0.6.2 с сохранением маршрутизации, метаданных, цен, пользовательских моделей, квот и расписаний комбо.
+
 - В форк включён upstream v0.6.1 с сохранением маршрутизации, метаданных, цен, пользовательских моделей, квот и расписаний комбо.
 
 - **Мердж upstream v0.5.131**: влит целиком — вырезание `uniqueItems` из схем инструментов Codex и возврат расхода токенов для картинок, четыре формулировки квот в правилах остывания (`rate_limit_exceeded`, tokens/requests per minute, «exceeded your current quota»), `TokenType` в каталоге Kiro для API-ключей и внешнего IdP, приём изображений, видео и документов у GLM-5.4, объявленные возможности кастомных моделей на пути запроса, кастомные модели в селекторах по типу, провод Claude Code TLS для провайдера `claude`, речь xAI, поиск Desearch, исправления Mistral, Muse Web, Tailscale, TTS/STT и HuggingFace. Решения форка при мердже: повтор на умершем keep-alive сокете остался только для чтения (GET/HEAD без тела — упавший POST мог уже тарифицироваться), но распространён и на туннель через прокси; в общем построителе списка моделей (`buildStandardProviderModels`) сохранена наша подстановка имён, которые пользователь сохранил для моделей каталога. Новые тесты апстрима для речи xAI и картинок Codex приведены к нашему контракту метаданных ответа (`provider` и `model` в JSON и в событии `done`).
@@ -45,6 +47,28 @@
 - **Ollama quotas**: use the official API-key authenticated `/api/balance` for monthly included/purchased USD credits and legacy session/weekly remaining percentages and reset dates. Remove the settings-cookie prompt and HTML scraping; coalesce reads with a one-minute cache and respect balance-endpoint Retry-After. Document current plan concurrency separately from the router default.
 
 - **Routing**: pin chat conversations by dialogue prefix and enforce per-account parallel request limits (default 2), editable in Edit Connection. Spill saturated accounts to the next available account and release slots on stream completion, error or cancellation. Local capacity exhaustion does not freeze Combo providers.
+
+# v0.6.2 (2026-12-13)
+
+## Features
+- **Cursor**: route AgentService streams through the configured HTTP proxy, support IDE session import on macOS and refresh eligible sessions automatically. Add Grok 4.7, 4.6, 4.5, 4 and 3, plus Grok Composer 2.5 and 2.
+- **Codex**: add GPT 6.3 Astra (`gpt-6.3-astra`) and its extended-context variant (`gpt-6.3-astra[1m]`), and update the Codex client version to 0.177.1 for model access.
+- **ChatGPT**: add a preview provider (`cgt`) for ChatGPT plans, separate from Codex and ChatGPT Web, with browser sign-in and one automatic retry if authorization fails with `invalid_grant`.
+- **Google AI Plan**: show the shared monthly allowance in Usage, including remaining quota and reset times for supported models.
+- **OpenDesign Go**: add device-code sign-in alongside API keys and let users enter a Control Key and Workspace ID directly on the quota card.
+- **MiniMax (China)**: add `MiniMax-M3.1-Flash`.
+
+## Fixes
+- **Codex**: keep queued requests eligible for failover for up to four minutes so an overload after a long wait no longer produces an empty HTTP 200 response.
+- **Pricing**: add rates for GPT 6.3 Astra and correct zero-cost estimates for GPT 6.2 Astra and Sol, including the pricing tier above 272K input tokens.
+- **Google AI Plan**: handle sign-in callbacks on the server, avoid repeated consent prompts and show authorization errors instead of a success page. An unsupported per-user quota check no longer marks a valid connection as failed.
+- **Antigravity**: request a Cloud Code project when an account has none and use the returned project ID to avoid first-use 403 errors.
+- **Kimi**: validate and route Moonshot Platform API keys through `api.moonshot.ai` instead of the Kimi Code endpoint, which rejected them with 401.
+- **Kiro**: translate OpenAI reasoning effort into a thinking budget for Claude models while preserving explicit Kiro settings and native GPT reasoning options.
+- **Ollama**: preserve accented text, CJK characters and emoji when a UTF-8 character spans two streaming chunks.
+- **Cursor**: report AgentService authentication errors instead of returning an empty reply.
+- **Dashboard**: remove the empty column from CLI tool cards, align sidebar spacing, simplify the total cost display and hide pagination on single-page quota lists.
+
 # v0.6.1 (2026-12-11)
 
 ## Features

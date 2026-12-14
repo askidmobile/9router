@@ -35,6 +35,7 @@ import { getAccountUsage } from "./usage/accounts.js";
 import { getQuotaProvider } from "@/shared/utils/providerQuota.js";
 import { getObservedUsage } from "./usage/rateLimits.js";
 import { getSyntheticUsage } from "./usage/synthetic.js";
+import { getGoogleAiPlanUsage } from "./usage/google-ai-plan.js";
 import { getDeepRelayUsage } from "./usage/deeprelay.js";
 import { getOpenDesignUsage } from "./usage/opendesign.js";
 import {
@@ -68,6 +69,7 @@ const USAGE_HANDLERS = {
   kenari: (c) => getAccountUsage(c, c.proxyOptions),
   github: (c) => getGitHubUsage(c.accessToken, c.providerSpecificData, c.proxyOptions),
   "gemini-cli": (c) => getGeminiUsage(c.accessToken, c.providerDataWithProjectId, c.proxyOptions),
+  "google-ai-plan": (c) => getGoogleAiPlanUsage(c.accessToken, c.proxyOptions),
   antigravity: (c) => getAntigravityUsage(c.accessToken, c.providerSpecificData, c.proxyOptions),
   claude: (c) => getClaudeUsage(c.accessToken, c.proxyOptions, { force: c.force }),
   codex: (c) => getCodexUsage(c.accessToken, c.proxyOptions),
@@ -110,6 +112,10 @@ const USAGE_HANDLERS = {
   experiential: (c) => getExperientialUsage(c.apiKey, c.proxyOptions),
   // OAuth WorkOS JWT (workos: prefix) or plain ClinePass API key — same usage-limits URL.
   clinepass: (c) => getClinepassUsage(c.accessToken, c.apiKey, c.proxyOptions),
+  // These upstreams publish no quota endpoint for third-party clients.
+  chatgpt: () => ({
+    message: "OpenAI exposes no quota API for Sign in with ChatGPT. Check plan usage at https://chatgpt.com/settings/usage.",
+  }),
 };
 
 // Qoder intl/CN share one usage path: PATs must be exchanged to a job token

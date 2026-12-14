@@ -162,6 +162,7 @@ import p161 from "./deeprelay.js";
 import p162 from "./qwencloud.js";
 import p163 from "./desearch.js";
 import p164 from "./google-ai-plan.js";
+import p165 from "./chatgpt.js";
 export default [
   p110,
   p0,
@@ -325,4 +326,5 @@ export default [
   p162,
   p163,
   p164,
+  p165,
 ];
