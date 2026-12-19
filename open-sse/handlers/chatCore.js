@@ -69,7 +69,7 @@ export function stripContinuityFields(body) {
   return body;
 }
 
-export async function handleChatCore({ body, modelInfo, credentials, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomTimeoutMs, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, customPromptEnabled, customPrompt, reaAllowEnabled, pxpipeEnabled, pxpipeMinChars, pxpipeTimeoutMs, pxpipeTransform, onPxpipeEvent, sourceFormatOverride, providerThinking, signal, requestPolicy, providerOverrides, modelReasoningCaps }) {
+export async function handleChatCore({ body, modelInfo, credentials, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomTimeoutMs, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, customPromptEnabled, customPrompt, customPromptPairs, reaAllowEnabled, pxpipeEnabled, pxpipeMinChars, pxpipeTimeoutMs, pxpipeTransform, onPxpipeEvent, sourceFormatOverride, providerThinking, signal, requestPolicy, providerOverrides, modelReasoningCaps }) {
   if (signal?.aborted) return createErrorResult(499, "Request aborted");
   const { provider, model } = modelInfo;
   const requestStartTime = Date.now();
@@ -233,7 +233,6 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
       throw error;
     }
     if (!translatedBody) {
-      trackPendingRequest(model, provider, connectionId, false, true);
       return createErrorResult(HTTP_STATUS.BAD_REQUEST, `Failed to translate request for ${sourceFormat} → ${targetFormat}`);
     }
     toolNameMap = translatedBody._toolNameMap;
@@ -339,9 +338,18 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     xf.push(`PONYTAIL:${ponytailLevel}`);
   }
 
-  // Custom prompt: user-authored instruction, independent of the savers above
-  if (customPromptEnabled && injectCustomPrompt(translatedBody, finalFormat, customPrompt)) {
-    xf.push(`CUSTOMPROMPT:${customPrompt.trim().length}c`);
+  // Keep examples out of the original request, session detection and compression.
+  if (customPromptEnabled) {
+    const pairs = body.previous_response_id || body.conversation ? null : customPromptPairs;
+    const originalInput = translatedBody.input;
+    if (injectCustomPrompt(translatedBody, finalFormat, customPrompt, pairs)) {
+      xf.push(`CUSTOMPROMPT:${customPrompt?.trim().length || 0}c${pairs?.length ? `+${pairs.length}pairs` : ""}`);
+      // Codex derives its cache key from the first assistant turn unless given the original session.
+      if (provider === "codex" && pairs?.length && originalInput !== translatedBody.input &&
+          !translatedBody.prompt_cache_key && sessionSeed && sessionSeed !== connectionId) {
+        translatedBody.prompt_cache_key = sessionSeed;
+      }
+    }
   }
 
   // PXPIPE: image bulky context (Claude-format bodies only), last saver before dispatch
@@ -378,24 +386,37 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
 
   if (signal?.aborted) return createErrorResult(499, "Request aborted");
   const executor = getExecutor(provider);
-  trackPendingRequest(model, provider, connectionId, true);
-  let pending = true;
+  const pending = trackPendingRequest(model, provider, connectionId, true);
+  let pendingSettled = false;
+  let terminalFailed = false;
+  let outcomeRecorded = false;
   // Health accounting is best-effort telemetry: neither a storage hiccup nor a
   // partial test double may fail a request that was actually served.
   const recordOutcome = (outcome) => {
+    if (outcomeRecorded) return;
+    outcomeRecorded = true;
     try { recordModelOutcome(outcome); } catch { /* telemetry only */ }
   };
 
+  // Upstream: trackPendingRequest returns a handle; close it exactly once.
+  // Older test doubles return undefined — keep the legacy positional call for them.
   const trackDone = (error = false) => {
-    if (!pending) return;
-    pending = false;
-    trackPendingRequest(model, provider, connectionId, false, error);
-    // Success is the only outcome recorded here: failures are recorded where the
-    // status code is known (fetch throw / non-OK upstream). A client disconnect
-    // is not the provider's fault and would pollute the error rate.
-    if (!error && !signal?.aborted) {
-      recordOutcome({ provider, model, status: 200, latencyMs: Date.now() - requestStartTime });
-    }
+    if (error) terminalFailed = true;
+    if (pendingSettled) return;
+    pendingSettled = true;
+    if (typeof pending?.finish === "function") pending.finish(error);
+    else trackPendingRequest(model, provider, connectionId, false, error);
+  };
+
+  // Success is recorded only when the response actually reached its normal end;
+  // never from onFinish/disconnect, or a buffered handler's .finally on error.
+  const recordSuccessOutcome = () => {
+    if (terminalFailed || outcomeRecorded || signal?.aborted) return;
+    recordOutcome({ provider, model, status: 200, latencyMs: Date.now() - requestStartTime });
+  };
+  const trackTerminal = () => {
+    trackDone();
+    recordSuccessOutcome();
   };
   appendRequestLog({ model, provider, connectionId, status: "PENDING" }).catch(() => { });
 
@@ -408,8 +429,10 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
       trackDone();
       if (onDisconnect) onDisconnect(reason);
     },
+    onFinish: (failed) => trackDone(Boolean(failed)),
+    onActivity: pending?.touch,
     onError: () => trackDone(true),
-    onComplete: () => trackDone(),
+    onComplete: trackTerminal,
     log, provider, model, reqTag
   });
 
@@ -593,7 +616,8 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
 
     // Provider returned error
     if (!providerResponse.ok) {
-      const { statusCode, message, resetsAtMs, errorDetails } = await parseUpstreamError(providerResponse, executor);
+      const { statusCode, message, resetsAtMs, errorDetails } = await parseUpstreamError(providerResponse, executor)
+        .finally(() => trackDone(true));
       throwIfAborted(signal);
       trackDone(true);
       appendRequestLog({ model, provider, connectionId, status: `FAILED ${statusCode}` }).catch(() => { });
@@ -646,6 +670,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
       ? nodePrefix.trim() : undefined;
     const sharedCtx = { provider, model, body, stream, translatedBody, finalBody, requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess, pxpipe: pxpipeSummary, reqTag, log, signal, trackDone, requestPolicy, providerLabel };
     const appendLog = (extra) => appendRequestLog({ model, provider, connectionId, ...extra }).catch(() => { });
+    pending?.touch?.();
 
     // После успешных заголовков чтение тела ещё может закончиться ошибкой.
     // Закрываем учёт до onComplete, чтобы он не записал второй исход с кодом 200.
@@ -680,11 +705,12 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
 
     // Streaming response
     const { onStreamComplete, streamDetailId } = buildOnStreamComplete({ ...sharedCtx });
-    const result = await handleStreamingResponse({ ...sharedCtx, providerResponse, sourceFormat, targetFormat: providerResponseFormat, userAgent, reqLogger, toolNameMap, customToolNames, toolNamespaces, streamController, onStreamComplete, streamDetailId, credentials });
+    const result = await handleStreamingResponse({ ...sharedCtx, providerResponse, sourceFormat, targetFormat: providerResponseFormat, userAgent, reqLogger, toolNameMap, customToolNames, toolNamespaces, streamController, onStreamComplete, onTerminal: trackTerminal, streamDetailId, credentials });
     throwIfAborted(signal);
     streamHandedOff = result.success === true;
     return result;
   } catch (error) {
+    trackDone(true);
     if (signal?.aborted) return createErrorResult(499, "Request aborted");
     throw error;
   } finally {

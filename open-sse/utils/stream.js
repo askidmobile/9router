@@ -2,7 +2,7 @@ import { translateResponse, initState } from "../translator/index.js";
 import { FORMATS } from "../translator/formats.js";
 import { PROVIDERS } from "../config/providers.js";
 import { liftReasoningAliases } from "../translator/concerns/reasoning.js";
-import { trackPendingRequest, appendRequestLog } from "@/lib/usageDb.js";
+import { appendRequestLog } from "@/lib/usageDb.js";
 import { extractUsage, mergeUsage, hasValidUsage, estimateUsage, logUsage, addBufferToUsage, filterUsageForFormat, COLORS } from "./usageTracking.js";
 import { parseSSELine, hasValuableContent, fixInvalidId, formatSSE, ensureStreamToolCallIds } from "./streamHelpers.js";
 import { restoreToolNames } from "./opencodeFingerprint.js";
@@ -33,6 +33,7 @@ const STREAM_MODE = {
 // that saw finish_reason without usage must not hold the client's terminal event
 // forever when the upstream stalls with no usage trailer and no [DONE].
 const PENDING_COMPLETION_FLUSH_MS = 3000;
+const CLAUDE_MESSAGE_STOP = "message_stop";
 
 /**
  * Create unified SSE transform stream
@@ -62,7 +63,7 @@ export function createSSEStream(options = {}) {
     connectionId = null,
     body = null,
     onStreamComplete = null,
-    trackDone = null,
+    onTerminal = null,
     apiKey = null,
     credentials = null,
     onCut = null,
@@ -162,8 +163,7 @@ export function createSSEStream(options = {}) {
     dropHold();
     if (finalized) return;
     finalized = true;
-    if (trackDone) trackDone();
-    else trackPendingRequest(model, provider, connectionId, false);
+    onTerminal?.();
 
     const isPassthrough = mode === STREAM_MODE.PASSTHROUGH;
     let finalUsage = isPassthrough ? usage : state?.usage;
@@ -263,6 +263,11 @@ export function createSSEStream(options = {}) {
         if (item.choices?.some(choice => choice.finish_reason != null)) openAIChatFinishSeen = true;
         reqLogger?.appendConvertedChunk?.(output);
         controller.enqueue(sharedEncoder.encode(output));
+        if (item.type === CLAUDE_MESSAGE_STOP ||
+            (sourceFormat === FORMATS.OPENAI_RESPONSES &&
+              isOpenAIResponsesTerminalEvent(item.event, item.data ?? item))) {
+          onTerminal?.();
+        }
         sseEmittedCount++;
       }
     }
@@ -401,10 +406,14 @@ export function createSSEStream(options = {}) {
           // treat anything after the first finish_reason as a protocol error.
           const isDoneLine = trimmed.startsWith("data:") && trimmed.slice(5).trim() === "[DONE]";
           if (isDoneLine && passthroughDoneSent) continue;
-          if (isDoneLine) passthroughDoneSent = true;
-          // Combo/client readers may cancel as soon as they receive [DONE].
-          // Persist the final observed usage before emitting that sentinel.
-          if (isDoneLine) finalizeStream();
+          if (isDoneLine) {
+            passthroughDoneSent = true;
+            // Upstream already sent the sentinel; flush() must not append a second one.
+            streamDoneSent = true;
+            // Combo/client readers may cancel as soon as they receive [DONE].
+            // Persist the final observed usage before emitting that sentinel.
+            finalizeStream();
+          }
 
           if (trimmed.startsWith("data:") && trimmed.slice(5).trim() !== "[DONE]") {
             try {
@@ -518,6 +527,7 @@ export function createSSEStream(options = {}) {
                 usage = mergeUsage(usage, extracted);
               }
 
+              if (parsed?.type === CLAUDE_MESSAGE_STOP) onTerminal?.();
               responsesTerminal = isOpenAIResponsesTerminalEvent(currentOpenAIResponsesEvent, parsed) ||
                 parsed.type === "message_stop" || parsed.done === true;
 
@@ -600,6 +610,9 @@ export function createSSEStream(options = {}) {
         if (isOpenAIResponsesStream && isOpenAIResponsesTerminalEvent(openAIResponsesEventName, parsed)) {
           openAIResponsesTerminalSeen = true;
         }
+
+        // Stop the activity indicator without closing the transport or finalizing usage early.
+        if (parsed.done || parsed.type === CLAUDE_MESSAGE_STOP || openAIResponsesTerminalSeen) onTerminal?.();
 
         // For Ollama: done=true is the final chunk with finish_reason/usage, must translate
         // For other formats: done=true is the [DONE] sentinel, skip
@@ -959,7 +972,7 @@ export function createSSEStream(options = {}) {
   });
 }
 
-export function createSSETransformStreamWithLogger(targetFormat, sourceFormat, provider = null, reqLogger = null, toolNameMap = null, model = null, connectionId = null, body = null, onStreamComplete = null, apiKey = null, customToolNames = null, toolNamespaces = null, credentials = null, trackDone = null, responseMetadata = undefined, onCut = null) {
+export function createSSETransformStreamWithLogger(targetFormat, sourceFormat, provider = null, reqLogger = null, toolNameMap = null, model = null, connectionId = null, body = null, onStreamComplete = null, apiKey = null, customToolNames = null, toolNamespaces = null, credentials = null, onTerminal = null, responseMetadata = undefined, onCut = null) {
   return createSSEStream({
     mode: STREAM_MODE.TRANSLATE,
     targetFormat,
@@ -973,7 +986,7 @@ export function createSSETransformStreamWithLogger(targetFormat, sourceFormat, p
     connectionId,
     body,
     onStreamComplete,
-    trackDone,
+    onTerminal,
     apiKey,
     credentials,
     responseMetadata,
@@ -981,7 +994,7 @@ export function createSSETransformStreamWithLogger(targetFormat, sourceFormat, p
   });
 }
 
-export function createPassthroughStreamWithLogger(provider = null, reqLogger = null, model = null, connectionId = null, body = null, onStreamComplete = null, apiKey = null, toolNameMap = null, trackDone = null, responseMetadata = undefined) {
+export function createPassthroughStreamWithLogger(provider = null, reqLogger = null, model = null, connectionId = null, body = null, onStreamComplete = null, apiKey = null, toolNameMap = null, onTerminal = null, responseMetadata = undefined) {
   return createSSEStream({
     mode: STREAM_MODE.PASSTHROUGH,
     provider,
@@ -991,7 +1004,7 @@ export function createPassthroughStreamWithLogger(provider = null, reqLogger = n
     connectionId,
     body,
     onStreamComplete,
-    trackDone,
+    onTerminal,
     apiKey,
     responseMetadata
   });

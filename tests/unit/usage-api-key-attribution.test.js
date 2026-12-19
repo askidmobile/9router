@@ -34,6 +34,19 @@ describe("Usage stats API key attribution", () => {
     }
   });
 
+  it("updates lastUsed for requests without an API key in rolled-up periods", async () => {
+    const timestamp = new Date(Date.now() - 86400000).toISOString();
+    await db.saveRequestUsage({
+      provider: "openai",
+      model: "gpt-4",
+      tokens: { prompt_tokens: 10, completion_tokens: 5 },
+      timestamp,
+    });
+    const entry = Object.values((await db.getUsageStats("7d")).byApiKey)
+      .find((item) => item.rawModel === "gpt-4");
+    expect(entry?.lastUsed).toBe(timestamp);
+  });
+
   it("keeps colliding masked keys separate without exposing secrets in every period", async () => {
     const apiKeyA = "sk-machine-aaaaaa-11111111";
     const apiKeyB = "sk-machine-bbbbbb-11111111";

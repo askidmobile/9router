@@ -1,5 +1,5 @@
 import { Inter } from "next/font/google";
-import { GoogleAnalytics } from "@next/third-parties/google";
+import DeferredGoogleAnalytics from "@/shared/components/DeferredGoogleAnalytics";
 import "./globals.css";
 import { ThemeProvider } from "@/shared/components/ThemeProvider";
 import "@/lib/network/initOutboundProxy"; // Auto-initialize outbound proxy env
@@ -45,7 +45,7 @@ export default function RootLayout({ children }) {
         />
         <script
           dangerouslySetInnerHTML={{
-            __html: `var d=document,f=function(){if(d.fonts&&d.fonts.load)d.fonts.load('24px "Material Symbols Outlined"').then(function(faces){if(faces.length)d.documentElement.classList.add('fonts-loaded')}).catch(function(){})};if(d.readyState==='loading')d.addEventListener('DOMContentLoaded',f,{once:true});else f()`,
+            __html: `var d=document,f=function(){if(d.fonts&&d.fonts.load)d.fonts.load('24px "Material Symbols Outlined"').then(function(faces){if(faces.length)d.documentElement.classList.add('fonts-loaded')}).catch(function(){})};if(d.readyState==='loading')d.addEventListener('DOMContentLoaded',f,{once:true});else f();setTimeout(function(){if(d.fonts&&d.fonts.check&&d.fonts.check('24px "Material Symbols Outlined"'))d.documentElement.classList.add('fonts-loaded')},3000)`,
           }}
         />
       </head>
@@ -55,7 +55,7 @@ export default function RootLayout({ children }) {
             {children}
           </RuntimeI18nProvider>
         </ThemeProvider>
-        <GoogleAnalytics gaId={"G-LC959F603F"} />
+        <DeferredGoogleAnalytics gaId={"G-LC959F603F"} />
       </body>
     </html>
   );

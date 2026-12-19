@@ -20,11 +20,11 @@ export default {
   category: "apikey",
   transport: {
     baseUrl: "https://api.commandcode.ai/provider/v1/chat/completions",
-    // Static identity headers of command-code@1.88.5 buildCommandAuthHeaders().
+    // Static identity headers of command-code@1.96.1 buildCommandAuthHeaders().
     // Dynamic project/session ids are added by shared/commandCodeHeaders.js.
     headers: {
       "User-Agent": "cli",
-      "x-command-code-version": "1.88.5",
+      "x-command-code-version": "1.96.1",
       "x-cli-environment": "production",
       "x-cli-surface": "cli",
       "x-taste-learning": "false",

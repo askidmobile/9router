@@ -4,7 +4,7 @@ import { getDisabledModels } from "@/lib/disabledModelsDb";
 import { getCapsOverrides, getModelNameOverrides } from "@/lib/db/index.js";
 import { catalogRevision } from "@/lib/db/helpers/revision.js";
 import { resolveModelName } from "@/shared/utils/modelNames";
-import { AI_MODELS } from "@/shared/constants/config";
+import { AI_MODELS } from "@/shared/constants/models";
 import { getProviderAlias, getProviderByAlias } from "@/shared/constants/providers";
 
 import { getCapabilitiesForModel as resolveCapsForModel } from "open-sse/providers/capabilities.js";

@@ -1,9 +1,9 @@
 import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ getUsageStats: vi.fn(), getActiveRequests: vi.fn() }));
+const mocks = vi.hoisted(() => ({ getUsageStats: vi.fn(), getActiveRequests: vi.fn(), getActiveProviders: vi.fn(() => []) }));
 const statsEmitter = new EventEmitter();
-vi.mock("@/lib/usageDb", () => ({ ...mocks, statsEmitter }));
+vi.mock("@/lib/db/index.js", () => ({ ...mocks, statsEmitter }));
 const { GET } = await import("../../src/app/api/usage/stream/route.js");
 
 afterEach(() => {
@@ -19,7 +19,14 @@ describe("live usage period", () => {
     mocks.getActiveRequests.mockResolvedValue({ activeRequests: [], recentRequests: [] });
     const response = await GET(new Request("http://localhost/api/usage/stream?period=today"));
     const reader = response.body.getReader();
-    const read = async () => JSON.parse(new TextDecoder().decode((await reader.read()).value).slice(6));
+    const read = async () => {
+      for (;;) {
+        const text = new TextDecoder().decode((await reader.read()).value);
+        if (text.startsWith("event: activity")) continue;
+        const line = text.split("\n").find((l) => l.startsWith("data: "));
+        if (line) return JSON.parse(line.slice(6));
+      }
+    };
     try {
       expect(await read()).toMatchObject({ totalRequests: 2 });
       statsEmitter.emit("update");

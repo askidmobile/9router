@@ -19,7 +19,7 @@ it("publishes the initial locale only when its dictionary is ready", async () =>
     createTreeWalker: () => ({ nextNode: () => null }),
   });
   vi.stubGlobal("NodeFilter", { SHOW_TEXT: 4 });
-  vi.stubGlobal("MutationObserver", class { observe() {} });
+  vi.stubGlobal("MutationObserver", class { observe() {} disconnect() {} });
   let resolveDictionary;
   vi.stubGlobal("fetch", vi.fn(() => new Promise(resolve => { resolveDictionary = resolve; })));
   const runtime = await import("../../src/i18n/runtime.js");
@@ -28,7 +28,7 @@ it("publishes the initial locale only when its dictionary is ready", async () =>
   const initialization = runtime.initRuntimeI18n();
   expect(runtime.getCurrentLocale()).toBe("en");
   expect(snapshots).toEqual([]);
-  resolveDictionary({ json: async () => ({ "Save models": "Сохранить модели" }) });
+  resolveDictionary({ ok: true, json: async () => ({ "Save models": "Сохранить модели" }) });
   await initialization;
   expect(snapshots).toEqual([["ru", "Сохранить модели"]]);
   expect(attrs.get("aria-label")).toBe("Сохранить модели");

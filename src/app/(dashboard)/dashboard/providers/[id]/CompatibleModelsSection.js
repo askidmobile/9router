@@ -13,9 +13,10 @@ import { buildEditModel } from "@/shared/utils/editModel";
 import { useModelNames } from "@/shared/hooks/useModelNames";
 import { CapacityBadges } from "@/shared/components";
 import { formatModelMeta } from "@/shared/utils/modelMeta";
-function CompatibleModelRow({ modelId, displayName, alias, fullModel, copied, onCopy, onDeleteAlias, onTest, testStatus, isTesting, onEdit, hasOverride, caps }) {
+function CompatibleModelRow({ modelId, displayName, alias, fullModel, copied, onCopy, onDeleteAlias, onTest, testResult, isTesting, onEdit, hasOverride, caps }) {
   const { getPricing } = usePricing();
   const meta = formatModelMeta(caps, getPricing(fullModel.slice(0, fullModel.indexOf("/")), modelId));
+  const testStatus = testResult ? (testResult.ok ? "ok" : "error") : null;
   const borderColor = testStatus === "ok"
     ? "border-green-500/40"
     : testStatus === "error"
@@ -111,6 +112,9 @@ function CompatibleModelRow({ modelId, displayName, alias, fullModel, copied, on
             </span>
           </div>
         </div>
+        {testStatus === "error" && !isTesting && (
+          <p role="status" className="mt-1 break-words text-xs text-red-500">{testResult.error}</p>
+        )}
       </div>
     </div>
   );
@@ -137,9 +141,11 @@ export default function CompatibleModelsSection({ providerStorageAlias, provider
         body: JSON.stringify({ model: `${providerStorageAlias}/${modelId}` }),
       });
       const data = await res.json();
-      setModelTestResults((prev) => ({ ...prev, [modelId]: data.ok ? "ok" : "error" }));
+      const ok = res.ok && data.ok === true;
+      const error = ok ? null : data.error || `Model test failed (HTTP ${res.status})`;
+      setModelTestResults((prev) => ({ ...prev, [modelId]: { ok, error } }));
     } catch {
-      setModelTestResults((prev) => ({ ...prev, [modelId]: "error" }));
+      setModelTestResults((prev) => ({ ...prev, [modelId]: { ok: false, error: "Model test failed" } }));
     } finally {
       setTestingModelId(null);
     }
@@ -226,7 +232,7 @@ export default function CompatibleModelsSection({ providerStorageAlias, provider
               onCopy={onCopy}
               onDeleteAlias={() => source === "custom" ? onDeleteCustomModel(id) : onDeleteAlias(alias)}
               onTest={connections.length > 0 ? () => handleTestModel(id) : undefined}
-              testStatus={modelTestResults[id]}
+              testResult={modelTestResults[id]}
               isTesting={testingModelId === id}
               hasOverride={!!capsOverrides[`${providerStorageAlias}|${id}`]}
               caps={(() => {
