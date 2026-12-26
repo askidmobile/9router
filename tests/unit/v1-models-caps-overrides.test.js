@@ -34,7 +34,7 @@ vi.mock("@/lib/db/index.js", () => ({
   getCapsOverrides: mocks.getCapsOverrides,
 }));
 
-const { GET } = await import("../../src/app/api/v1/models/route.js");
+const { GET, buildModelsList } = await import("../../src/app/api/v1/models/route.js");
 
 describe("GET /v1/models — caps overrides and model aliases", () => {
   beforeEach(() => {
@@ -70,6 +70,20 @@ describe("GET /v1/models — caps overrides and model aliases", () => {
     const after = await read();
     expect(after.map(m => m.id).sort()).toEqual(before);
     expect(after.find(m => m.id === "openrouter/saved").context_length).toBe(43210);
+  });
+
+  it.each([false, true])("сохраняет тип явно включённой модели изображений, в ответе провайдера — %s", async (inFeed) => {
+    const id = "gpt-image-2.6";
+    mocks.getProviderConnections.mockResolvedValue([{
+      provider: "openai", isActive: true, providerSpecificData: { enabledModels: [id, "gpt-4o"] },
+    }]);
+    mocks.getCustomModels.mockResolvedValue([{ providerAlias: "openai", id, type: "image" }]);
+    const models = [{ id: "gpt-4o" }];
+    if (inFeed) models.push({ id });
+    mocks.readProviderCatalogs.mockResolvedValue(new Map([["openai", { models }]]));
+    const chat = (await buildModelsList(["llm"])).filter(m => m.owned_by === "openai");
+    expect(chat.map(m => m.id)).toEqual(["openai/gpt-4o"]);
+    expect((await buildModelsList(["image"])).map(m => m.id)).toContain(`openai/${id}`);
   });
 
   it("does not expose catalog-only rows or merge them into explicit selections", async () => {

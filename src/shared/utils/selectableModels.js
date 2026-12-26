@@ -104,19 +104,17 @@ export function selectableCatalog(provider, models, connections, registered, dis
 
   const live = new Map(models.map(m => [m.id, m]));
   const builtins = new Map(getModelsByProviderId(provider).map(m => [m.id, m]));
-  if (selected) {
-    return [...selected].map(id => live.get(id) || builtins.get(id) || { id, name: id });
-  }
-
-  // Имена, типы и лимиты сохраняем, даже если аккаунт для синхронизации
-  // видит не весь список. Пользовательские модели без live-данных добавит
-  // обычный путь построения списка со всеми полями записи.
-  for (const m of custom) {
-    if (m.catalogOnly !== true && live.has(m.id) && !builtins.has(m.id)) builtins.set(m.id, m);
-  }
-  return [...builtins.values()].map(m => {
-    const row = live.get(m.id);
-    return row ? { ...m, ...row, name: row.name && row.name !== row.id ? row.name : m.name || m.id } : m;
+  // В ответе одного аккаунта может отсутствовать модель (или её тип),
+  // вручную добавленная к другому. Не превращаем её в чат-модель.
+  const manual = new Map(custom.filter(m => m.catalogOnly !== true).map(m => [m.id, m]));
+  const ids = selected || new Set([...builtins.keys(), ...[...manual.keys()].filter(id => live.has(id))]);
+  return [...ids].map(id => {
+    const saved = manual.get(id);
+    const builtin = builtins.get(id);
+    const row = live.get(id);
+    const kind = getModelKind(saved) || getModelKind(builtin) || getModelKind(row);
+    const name = [saved?.name, row?.name, builtin?.name].find(label => label && label !== id) || id;
+    return { ...builtin, ...row, id, name, ...(kind && { kind }) };
   });
 }
 
