@@ -70,7 +70,7 @@ const OPTIONAL_FIELDS = [
   "scope", "projectId", "apiKey", "testStatus",
   "lastTested", "lastError", "lastErrorAt", "rateLimitedUntil", "expiresIn", "errorCode",
   "consecutiveUseCount", "idToken", "lastRefreshAt",
-  // Parallel-request cap (per-account subscription limit). 0/undefined = default.
+  // 0 отключает лимит параллельных запросов, null и отсутствие поля наследуют настройку сервера.
   "maxConcurrentRequests",
   // Local requests/tokens-per-minute budgets; rpmPerModel meters requests per
   // model (gateway free tiers count per model) instead of per account.

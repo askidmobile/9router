@@ -2,7 +2,7 @@ import { getProviderConnections, validateApiKey, updateProviderConnection, getSe
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { formatRetryAfter, checkFallbackError, isModelLockActive, buildModelLockUpdate, getEarliestModelLockUntil } from "open-sse/services/accountFallback.js";
 import { abortableDelay } from "open-sse/utils/abort.js";
-import { tryAcquireConnectionSlot, releaseConnectionSlot, getInflightCount, connectionMaxConcurrent } from "./connectionConcurrency.js";
+import { tryAcquireConnectionSlot, releaseConnectionSlot, hasConnectionSlot, connectionMaxConcurrent } from "./connectionConcurrency.js";
 import { isRateAvailable, recordRequestHit, rateRetryAfterMs } from "open-sse/services/localRateLimit.js";
 import { getSessionAffinity, setSessionAffinity } from "./sessionAffinity.js";
 import { MAX_RATE_LIMIT_COOLDOWN_MS } from "open-sse/config/errorConfig.js";
@@ -221,7 +221,7 @@ async function selectProviderCredentialsCore(provider, excludeConnectionIds = nu
     if (trackConcurrency) {
       const affinityConnectionId = getSessionAffinity(affinityKey);
       pinnedConnection = availableConnections.find(c => c.id === affinityConnectionId) || null;
-      candidates = availableConnections.filter(c => getInflightCount(c.id) < connectionMaxConcurrent(c));
+      candidates = availableConnections.filter(c => hasConnectionSlot(c.id, connectionMaxConcurrent(c)));
       if (candidates.length === 0) {
         log.warn("AUTH", `${provider} | all ${availableConnections.length} accounts busy (per-account concurrent limit)`);
         return {

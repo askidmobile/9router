@@ -1,8 +1,11 @@
-// Per-account chat slots in one process. Provider subscription limits may
-// differ; 2 is the router's configurable default, not an Ollama Cloud allowance.
-// A slot is acquired during selection and held until the response finishes.
+// Пустое поле наследует настройку сервера. Явный 0 отключает местный
+// лимит даже при положительном значении в окружении.
+export function normalizeMaxConcurrentRequests(value) {
+  if (typeof value === "string" && value.trim() !== "") value = Number(value);
+  return Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
 
-const DEFAULT_MAX_CONCURRENT = Number(process.env.CONNECTION_DEFAULT_MAX_CONCURRENT) || 2;
+const DEFAULT_MAX_CONCURRENT = normalizeMaxConcurrentRequests(process.env.CONNECTION_DEFAULT_MAX_CONCURRENT) ?? 0;
 
 const inflight = new Map(); // connectionId -> count
 
@@ -12,9 +15,7 @@ const inflight = new Map(); // connectionId -> count
  * @returns {number}
  */
 export function connectionMaxConcurrent(connection) {
-  const raw = connection?.maxConcurrentRequests;
-  const n = Number.parseInt(raw, 10);
-  return Number.isSafeInteger(n) && n > 0 ? n : DEFAULT_MAX_CONCURRENT;
+  return normalizeMaxConcurrentRequests(connection?.maxConcurrentRequests) ?? DEFAULT_MAX_CONCURRENT;
 }
 
 /**
@@ -27,6 +28,10 @@ export function getInflightCount(connectionId) {
   return inflight.get(connectionId) ?? 0;
 }
 
+export function hasConnectionSlot(connectionId, max = DEFAULT_MAX_CONCURRENT) {
+  return max === 0 || getInflightCount(connectionId) < max;
+}
+
 /**
  * Atomically try to take a slot. Synchronous and race-free on the event loop
  * because selection never awaits between this call and consuming the result.
@@ -35,10 +40,9 @@ export function getInflightCount(connectionId) {
  * @returns {boolean} true if the slot was acquired
  */
 export function tryAcquireConnectionSlot(connectionId, max) {
-  const cap = Number.isSafeInteger(max) && max > 0 ? max : DEFAULT_MAX_CONCURRENT;
-  const current = inflight.get(connectionId) ?? 0;
-  if (current >= cap) return false;
-  inflight.set(connectionId, current + 1);
+  if (!hasConnectionSlot(connectionId, max)) return false;
+  // При включении лимита уже открытые потоки тоже занимают места.
+  inflight.set(connectionId, getInflightCount(connectionId) + 1);
   return true;
 }
 

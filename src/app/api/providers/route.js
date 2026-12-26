@@ -13,6 +13,7 @@ import {
 import { AI_PROVIDERS, APIKEY_PROVIDERS, FREE_TIER_PROVIDERS, WEB_COOKIE_PROVIDERS, isOpenAICompatibleProvider, isAnthropicCompatibleProvider, isCustomEmbeddingProvider } from "@/shared/constants/providers";
 import { normalizeProviderId, normalizeProviderSpecificData } from "@/lib/providerNormalization";
 import { toProviderConnectionResponse } from "@/lib/providerConnectionResponse";
+import { normalizeMaxConcurrentRequests } from "@/sse/services/connectionConcurrency";
 
 export const dynamic = "force-dynamic";
 
@@ -193,6 +194,9 @@ export async function POST(request) {
       priority: priority || 1,
       globalPriority: globalPriority || null,
       defaultModel: defaultModel || null,
+      ...(body.maxConcurrentRequests !== undefined && {
+        maxConcurrentRequests: normalizeMaxConcurrentRequests(body.maxConcurrentRequests),
+      }),
       providerSpecificData: mergedProviderSpecificData,
       isActive: true,
       testStatus: testStatus || "unknown",

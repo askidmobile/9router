@@ -1,4 +1,5 @@
 import { AI_PROVIDERS } from "@/shared/constants/providers";
+import { connectionMaxConcurrent } from "@/sse/services/connectionConcurrency";
 
 export function usesAwsCredentialForm(provider) {
   return AI_PROVIDERS[provider]?.credentialForm === "aws";
@@ -6,6 +7,7 @@ export function usesAwsCredentialForm(provider) {
 
 export function toProviderConnectionResponse(connection) {
   const { apiKey, accessToken, refreshToken, idToken, ...safe } = connection;
+  safe.maxConcurrentRequests = connectionMaxConcurrent(connection);
 
   if (!connection.providerSpecificData) {
     return safe;

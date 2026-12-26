@@ -6,6 +6,7 @@ import {
   deleteProviderConnection,
 } from "@/models";
 import { toProviderConnectionResponse, usesAwsCredentialForm } from "@/lib/providerConnectionResponse";
+import { normalizeMaxConcurrentRequests } from "@/sse/services/connectionConcurrency";
 
 function normalizeProxyConfig(body = {}) {
   const hasAnyProxyField =
@@ -120,9 +121,7 @@ export async function PUT(request, { params }) {
     if (globalPriority !== undefined) updateData.globalPriority = globalPriority;
     if (defaultModel !== undefined) updateData.defaultModel = defaultModel;
     if (maxConcurrentRequests !== undefined) {
-      const cap = Number.parseInt(maxConcurrentRequests, 10);
-      // 0 or invalid resets to the provider default; positive integer overrides it.
-      updateData.maxConcurrentRequests = Number.isSafeInteger(cap) && cap > 0 ? cap : null;
+      updateData.maxConcurrentRequests = normalizeMaxConcurrentRequests(maxConcurrentRequests);
     }
     if (rpmLimit !== undefined) {
       const rpm = Number.parseInt(rpmLimit, 10);

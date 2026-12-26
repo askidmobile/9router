@@ -110,6 +110,17 @@ afterEach(async () => {
 });
 
 describe("chat path — per-account concurrency + session affinity", () => {
+  it.each([undefined, 0])("при лимите %s пять параллельных запросов остаются на первом аккаунте", async (cap) => {
+    mocks.connections = [a("acct-a-111", 1, cap), a("acct-b-222", 2, 5)];
+    const responses = await Promise.all(Array.from({ length: 5 }, () => handleChat(request())));
+    await Promise.all(responses.map((response) => response.text()));
+
+    expect(responses.every((response) => response.ok)).toBe(true);
+    expect(callsFor("acct-a-111")).toBe(5);
+    expect(callsFor("acct-b-222")).toBe(0);
+    expect(getInflightCount("acct-a-111")).toBe(0);
+  });
+
   it("two parallel requests fill account 1, the third spills to account 2", async () => {
     // Account A's first slot gets a deliberately slow upstream so both A slots
     // stay occupied while the third request selects; it must land on B.

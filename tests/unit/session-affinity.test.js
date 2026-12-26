@@ -64,8 +64,11 @@ describe("session affinity store", () => {
 describe("per-account concurrent slots", () => {
   beforeEach(() => _resetConcurrency());
 
-  it("default cap is 2", () => {
-    expect(connectionMaxConcurrent({})).toBe(2);
+  it("по умолчанию и при сброшенном лимите пропускает запросы без ограничения", () => {
+    expect(connectionMaxConcurrent({})).toBe(0);
+    expect(connectionMaxConcurrent({ maxConcurrentRequests: null })).toBe(0);
+    expect(connectionMaxConcurrent({ maxConcurrentRequests: "" })).toBe(0);
+    expect(connectionMaxConcurrent({ maxConcurrentRequests: "0" })).toBe(0);
   });
 
   it("respects explicit per-account override", () => {

@@ -15,7 +15,7 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
   const [formData, setFormData] = useState({
     name: "",
     priority: 1,
-    maxConcurrentRequests: "",
+    maxConcurrentRequests: 0,
     rpmLimit: "",
     rpmPerModel: true,
     tpmLimit: "",
@@ -49,7 +49,7 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
       setFormData({
         name: connection.name || "",
         priority: connection.priority || 1,
-        maxConcurrentRequests: connection.maxConcurrentRequests ?? "",
+        maxConcurrentRequests: connection.maxConcurrentRequests ?? 0,
         rpmLimit: connection.rpmLimit ?? "",
         rpmPerModel: connection.rpmPerModel !== false,
         tpmLimit: connection.tpmLimit ?? "",
@@ -193,11 +193,14 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
       const updates = {
         name: formData.name,
         priority: formData.priority,
-        maxConcurrentRequests: formData.maxConcurrentRequests,
         rpmLimit: formData.rpmLimit,
         rpmPerModel: formData.rpmPerModel,
         tpmLimit: formData.tpmLimit,
       };
+      // При редактировании других полей не закрепляем у аккаунта унаследованный лимит.
+      if (String(formData.maxConcurrentRequests) !== String(connection.maxConcurrentRequests ?? 0)) {
+        updates.maxConcurrentRequests = formData.maxConcurrentRequests;
+      }
       if (!isOAuth && formData.apiKey) {
         updates.apiKey = formData.apiKey;
         let isValid = validationResult === "success";
@@ -299,10 +302,9 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
           label="Max concurrent requests"
           type="number"
           min="0"
-          max="50"
           value={formData.maxConcurrentRequests}
-          placeholder="2 (default)"
-          hint="Per-account parallel request cap (default: 2). Leave blank for the default."
+          placeholder="Server default"
+          hint="Enter 0 to use the provider’s limits or a positive number to cap parallel requests on this account. Clear the field to use the server default."
           onChange={(e) => setFormData({ ...formData, maxConcurrentRequests: e.target.value.trim() || "" })}
         />
         <Input

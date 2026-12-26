@@ -55,7 +55,7 @@ async function setupTestContext(nodeData) {
   };
 }
 
-function makeRequest(provider, name = "Test Connection") {
+function makeRequest(provider, name = "Test Connection", maxConcurrentRequests) {
   return new Request("https://9router.local/api/providers", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -63,6 +63,7 @@ function makeRequest(provider, name = "Test Connection") {
       provider,
       apiKey: "test-key",
       name,
+      maxConcurrentRequests,
       defaultModel: "test-model",
     }),
   });
@@ -91,6 +92,7 @@ describe("compatible provider connections API", () => {
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     vi.doUnmock("next/server");
     vi.resetModules();
     vi.clearAllMocks();
@@ -98,6 +100,30 @@ describe("compatible provider connections API", () => {
     cleanup = () => {};
     if (originalDataDir === undefined) delete process.env.DATA_DIR;
     else process.env.DATA_DIR = originalDataDir;
+  });
+
+  it("явный ноль отключает общий лимит, а очистка поля возвращает его", async () => {
+    vi.stubEnv("CONNECTION_DEFAULT_MAX_CONCURRENT", "3");
+    const ctx = await setupTestContext({
+      id: "openai-compatible-slots", type: "openai-compatible", name: "Test", prefix: "slot-test", apiType: "chat",
+      baseUrl: "https://openai-compatible.test/v1",
+    });
+    cleanup = ctx.cleanup;
+    const { PUT } = await import("@/app/api/providers/[id]/route.js");
+    const created = await ctx.POST(makeRequest(ctx.node.id, "Limited", 5));
+    expect(created.status).toBe(201);
+    const { connection } = await created.json();
+    expect(connection.maxConcurrentRequests).toBe(5);
+    const id = connection.id;
+    const update = async (maxConcurrentRequests) => {
+      const response = await PUT(new Request(`https://9router.local/api/providers/${id}`, {
+        method: "PUT", body: JSON.stringify({ maxConcurrentRequests }),
+      }), { params: Promise.resolve({ id }) });
+      return (await response.json()).connection.maxConcurrentRequests;
+    };
+    expect(await update("0")).toBe(0);
+    expect((await ctx.getProviderConnections({ provider: ctx.node.id }))[0].maxConcurrentRequests).toBe(0);
+    expect(await update("")).toBe(3);
   });
 
   it("creates one API-key connection for an OpenAI-compatible node", async () => {
