@@ -93,20 +93,38 @@ export function activeCatalogProviders(connections) {
   return new Set(connections.filter(supportsLiveCatalog).map((conn) => conn.provider));
 }
 
-export function catalogModelsByProvider(catalogs, connections = []) {
+// Синхронизация обновляет метаданные. В настроенном вручную списке новые ID
+// попадают в выбор только через импорт. Полный ответ доступен в окне импорта.
+export function selectableCatalog(provider, models, connections, registered, disabled) {
+  const alias = getProviderAlias(provider);
+  const active = connections.filter(c => c.provider === provider && c.isActive !== false);
+  const selected = selectedModelIds(active, [provider, alias]);
+  const custom = registered.filter(m => getProviderAlias(m.providerAlias) === alias);
+  if (!selected && !custom.length && !disabled.length) return models;
+
+  const live = new Map(models.map(m => [m.id, m]));
+  const builtins = new Map(getModelsByProviderId(provider).map(m => [m.id, m]));
+  if (selected) {
+    return [...selected].map(id => live.get(id) || builtins.get(id) || { id, name: id });
+  }
+
+  // Имена, типы и лимиты сохраняем, даже если аккаунт для синхронизации
+  // видит не весь список. Пользовательские модели без live-данных добавит
+  // обычный путь построения списка со всеми полями записи.
+  for (const m of custom) {
+    if (m.catalogOnly !== true && live.has(m.id) && !builtins.has(m.id)) builtins.set(m.id, m);
+  }
+  return [...builtins.values()].map(m => {
+    const row = live.get(m.id);
+    return row ? { ...m, ...row, name: row.name && row.name !== row.id ? row.name : m.name || m.id } : m;
+  });
+}
+
+export function catalogModelsByProvider(catalogs, connections = [], customModels = [], disabled = {}) {
   return Object.fromEntries([...catalogs].map(([id, entry]) => {
     const models = mergeCatalogModels(id, entry.models);
-    // Каталог получен от одного аккаунта, а выбранные пользователем модели могут быть на другом.
-    const active = connections.filter(c => c.provider === id && c.isActive !== false);
-    const selected = selectedModelIds(active, [id, getProviderAlias(id)]);
-    if (selected?.size) {
-      const visible = new Set(models.map(m => m.id));
-      const known = new Map(getModelsByProviderId(id).map(m => [m.id, m]));
-      for (const modelId of selected) {
-        if (!visible.has(modelId)) models.push(known.get(modelId) || { id: modelId, name: modelId });
-      }
-    }
-    return [id, models];
+    const disabledIds = [...(disabled[id] || []), ...(disabled[getProviderAlias(id)] || [])];
+    return [id, selectableCatalog(id, models, connections, customModels, disabledIds)];
   }));
 }
 

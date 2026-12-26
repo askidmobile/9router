@@ -17,7 +17,7 @@ import { useModelNames } from "@/shared/hooks/useModelNames";
 import EditModelModal from "@/app/(dashboard)/dashboard/models/EditModelModal";
 import { getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
 import { translate } from "@/i18n/runtime";
-import { mergeCatalogModels, supportsLiveCatalog } from "@/shared/utils/selectableModels";
+import { mergeCatalogModels, supportsLiveCatalog, selectableCatalog } from "@/shared/utils/selectableModels";
 import { fetchSuggestedModels } from "@/shared/utils/providerModelsFetcher";
 import { existingProviderModelIds } from "@/shared/utils/modelSelection";
 import { getProviderCustomModelRows } from "@/shared/utils/providerCustomModels";
@@ -199,8 +199,8 @@ export default function ProviderDetailPage() {
   // Prefer the live catalog where the static registry would advertise models
   // this account cannot route (Qoder omits plan-gated keys from /model/list and
   // the chat endpoint rejects them with 400).
-  const models = ((catalogId && liveModels.length > 0)
-    ? liveModels
+  const models = (catalogId && liveModels.length > 0
+    ? selectableCatalog(providerId, liveModels, connections, customModels, disabledModelIds)
     : staticModels).map((model) => {
       // Keep a saved name when a manually added model joins the catalog. A saved
       // name that merely repeats the id is not a real label — bulk imports used

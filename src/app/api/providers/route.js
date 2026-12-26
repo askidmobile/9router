@@ -1,3 +1,5 @@
+import { getCustomModels } from "@/lib/db/repos/aliasRepo.js";
+import { getDisabledModels } from "@/lib/disabledModelsDb";
 import { readProviderCatalogs } from "@/lib/db/repos/connectionsRepo.js";
 import { activeCatalogProviders, catalogModelsByProvider } from "@/shared/utils/selectableModels";
 import { NextResponse } from "next/server";
@@ -75,8 +77,12 @@ export async function GET(request) {
     });
 
     if (request?.url && new URL(request.url).searchParams.get("include") === "models") {
-      const catalogs = await readProviderCatalogs(activeCatalogProviders(connections));
-      return NextResponse.json({ connections: safeConnections, liveModels: catalogModelsByProvider(catalogs, connections) });
+      const [catalogs, registered, disabled] = await Promise.all([
+        readProviderCatalogs(activeCatalogProviders(connections)), getCustomModels(), getDisabledModels(),
+      ]);
+      return NextResponse.json({
+        connections: safeConnections, liveModels: catalogModelsByProvider(catalogs, connections, registered, disabled),
+      });
     }
     return NextResponse.json({ connections: safeConnections });
   } catch (error) {

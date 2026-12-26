@@ -73,3 +73,15 @@ it("сохраняет явный выбор обоих подключений �
   expect(models.find(m => m.id === "a")?.name).toBe("Своя");
   expect(pickModels(null, { connections, liveModels, disabledModels: { [providerAlias]: ["*"] } })).toEqual([]);
 });
+
+it("не добавляет в селектор новые модели из синхронизации поверх ручного списка", () => {
+  const connections = [{ provider: "openrouter", isActive: true }];
+  const customModels = [model("openrouter", "manual", "llm", "Моя модель"),
+    { ...model("openrouter", "import-only"), catalogOnly: true }];
+  const catalogs = new Map([["openrouter", { models: [{ id: "manual" }, { id: "import-only" }, { id: "new" }] }]]);
+  const liveModels = catalogModelsByProvider(catalogs, connections, customModels);
+  const group = buildModelGroups({ connections, customModels, liveModels }).openrouter;
+  expect(group.models.find(m => m.id === "manual")?.name).toBe("Моя модель");
+  expect(group.models.map(m => m.id)).not.toContain("import-only");
+  expect(group.models.map(m => m.id)).not.toContain("new");
+});

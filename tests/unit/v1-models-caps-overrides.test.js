@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   getModelAliases: vi.fn(),
   getDisabledModels: vi.fn(),
   getCapsOverrides: vi.fn(),
+  readProviderCatalogs: vi.fn(),
 }));
 
 vi.mock("next/server", () => ({
@@ -19,6 +20,10 @@ vi.mock("@/lib/localDb", () => ({
   getCombos: mocks.getCombos,
   getCustomModels: mocks.getCustomModels,
   getModelAliases: mocks.getModelAliases,
+}));
+
+vi.mock("@/lib/db/repos/connectionsRepo.js", () => ({
+  readProviderCatalogs: mocks.readProviderCatalogs,
 }));
 
 vi.mock("@/lib/disabledModelsDb", () => ({
@@ -42,6 +47,29 @@ describe("GET /v1/models — caps overrides and model aliases", () => {
     mocks.getModelAliases.mockResolvedValue({});
     mocks.getDisabledModels.mockResolvedValue({});
     mocks.getCapsOverrides.mockResolvedValue({});
+    mocks.readProviderCatalogs.mockResolvedValue(new Map());
+  });
+
+  it("при фоновом обновлении дополняет данные выбранных моделей без изменения состава", async () => {
+    mocks.getProviderConnections.mockResolvedValue([
+      { provider: "groq", isActive: true }, { provider: "openrouter", isActive: true },
+    ]);
+    mocks.getDisabledModels.mockResolvedValue({ groq: ["old-disabled"] });
+    mocks.getCustomModels.mockResolvedValue([
+      { providerAlias: "openrouter", id: "saved" },
+      { providerAlias: "openrouter", id: "discovered", catalogOnly: true },
+    ]);
+    const read = async () => (await (await GET(new Request("http://localhost/v1/models"))).json()).data
+      .filter(m => ["groq", "openrouter"].includes(m.owned_by));
+    const before = (await read()).map(m => m.id).sort();
+    expect(before).toContain("groq/llama-3.3-70b-versatile");
+    mocks.readProviderCatalogs.mockResolvedValue(new Map([
+      ["groq", { models: [{ id: "only-in-feed" }] }],
+      ["openrouter", { models: [{ id: "saved", contextLength: 43210 }, { id: "discovered" }, { id: "new" }] }],
+    ]));
+    const after = await read();
+    expect(after.map(m => m.id).sort()).toEqual(before);
+    expect(after.find(m => m.id === "openrouter/saved").context_length).toBe(43210);
   });
 
   it("does not expose catalog-only rows or merge them into explicit selections", async () => {

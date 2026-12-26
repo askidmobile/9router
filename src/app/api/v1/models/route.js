@@ -440,9 +440,11 @@ export async function buildModelsList(kindFilter, options = {}) {
     console.log("Could not fetch combos");
   }
 
+  let registeredModels = [];
   let customModels = [];
   try {
-    customModels = (await getCustomModels()).filter(model => model.catalogOnly !== true);
+    registeredModels = await getCustomModels();
+    customModels = registeredModels.filter(model => model.catalogOnly !== true);
   } catch (e) {
     console.log("Could not fetch custom models");
   }
@@ -484,7 +486,7 @@ export async function buildModelsList(kindFilter, options = {}) {
         }
       }
     }
-    savedModels = catalogModelsByProvider(catalogs);
+    savedModels = catalogModelsByProvider(catalogs, connections, registeredModels, disabledByAlias);
   } catch (error) {
     console.warn("[models] Failed to load saved catalogs", error.name);
   }
@@ -735,10 +737,10 @@ export async function buildModelsList(kindFilter, options = {}) {
 
       // Явный выбор (включая пустой) важнее общего каталога и автоматического обнаружения.
       const scheduled = globalThis.__routerModelSync && supportsLiveCatalog(conn);
-      const liveResolver = scheduled ? null : LIVE_MODEL_RESOLVERS[providerId];
+      const liveResolver = scheduled || Object.hasOwn(savedModels, providerId) ? null : LIVE_MODEL_RESOLVERS[providerId];
       const saved = savedModels[providerId];
       const preferLive = ["commandcode", "minimax", "codebuddy-cn", "codebuddy-intl", "opencode"].includes(providerId);
-      if (!hasExplicitEnabledModels && (saved?.length || (liveResolver && (preferLive || (!providerModels.length && !customModelIds.length))))) {
+      if (saved?.length || (!hasExplicitEnabledModels && liveResolver && (preferLive || (!providerModels.length && !customModelIds.length)))) {
         try {
           let live = saved?.length ? { models: saved } : null;
           if (!live) {
@@ -749,7 +751,7 @@ export async function buildModelsList(kindFilter, options = {}) {
             }
           }
           if (live?.models?.length) {
-            rawModelIds = live.models.map((m) => m.id);
+            if (!hasExplicitEnabledModels) rawModelIds = live.models.map((m) => m.id);
             liveModelKindById = new Map(
               live.models
                 .filter((m) => m?.id)
