@@ -5,6 +5,7 @@
  */
 
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
+import { AG_HELIUM_DEFAULT } from "open-sse/config/models.js";
 import { getAntigravityUsage } from "open-sse/services/usage/google.js";
 import { getModelUpstreamId } from "open-sse/config/providerModels.js";
 import * as log from "../utils/logger.js";
@@ -92,7 +93,7 @@ export function getAntigravityModelQuota(quotas, model) {
   // бакеты по tier'ам неравномерно, поэтому базовый псевдоним, чей tier по
   // умолчанию отсутствует в ответе, берёт другой объявленный tier (сначала
   // «high», как в поиске апстрима) — они принадлежат одной семье квоты.
-  const upstreamModel = getModelUpstreamId("ag", cleanModel).replace(/\([^()]+\)\s*$/, "");
+  const upstreamModel = cleanModel === "gemini-helium" ? AG_HELIUM_DEFAULT.id : getModelUpstreamId("ag", cleanModel).replace(/\([^()]+\)\s*$/, "");
   if (upstreamModel !== cleanModel) {
     const tiers = [upstreamModel, ...["high", "medium", "low", "max", "xhigh"].map((level) => `${cleanModel}-${level}`)];
     const tier = tiers.find((id) => quotas[id]);

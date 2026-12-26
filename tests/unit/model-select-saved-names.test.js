@@ -2,7 +2,7 @@
 // with the same provider, ID and kind) is what the picker shows. Upstream substitutes
 // such names for Qoder only, so a merge can drop the general substitution unnoticed.
 import { describe, expect, it } from "vitest";
-import { buildModelGroups } from "@/shared/utils/selectableModels.js";
+import { buildModelGroups, catalogModelsByProvider } from "@/shared/utils/selectableModels.js";
 
 const providerAlias = "ollama-local";
 const connection = { provider: providerAlias, isActive: true };
@@ -62,4 +62,14 @@ describe("saved names of catalog models in the model picker", () => {
 
     expect(models.map((item) => item.name)).toEqual(["Catalog Model"]);
   });
+});
+
+it("сохраняет явный выбор обоих подключений при синхронизации одного каталога", () => {
+  const connections = ["a", "b"].map(id => ({ ...connection, providerSpecificData: { enabledModels: [id] } }));
+  const catalogs = new Map([[providerAlias, { models: [{ id: "a" }, { id: "c" }] }]]);
+  const liveModels = catalogModelsByProvider(catalogs, connections);
+  const models = pickModels(null, { connections, liveModels, customModels: [model(providerAlias, "a", "llm", "Своя")] });
+  expect(models.map(m => m.id).sort()).toEqual(["a", "b"]);
+  expect(models.find(m => m.id === "a")?.name).toBe("Своя");
+  expect(pickModels(null, { connections, liveModels, disabledModels: { [providerAlias]: ["*"] } })).toEqual([]);
 });

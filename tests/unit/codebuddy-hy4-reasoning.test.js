@@ -90,7 +90,8 @@ describe("CodeBuddy intl Hy4 reasoning", () => {
 
   it("intersects member sets and stays silent when a member publishes none", () => {
     expect(getComboThinkingLevels(["cbai/hy4", "cbai/glm-5.3"])).toEqual(["high"]);
-    expect(getComboThinkingLevels(["cbai/hy4", "cbai/hy4-preview"])).toEqual([]);
+    expect(getComboThinkingLevels(["cbai/hy4", "cbai/hy4-preview"])).toEqual(["high"]);
+    expect(getComboThinkingLevels(["cbai/hy4", "cbai/hy4-preview"], { "cbai|hy4-preview": { reasoning: false } })).toEqual([]);
     expect(getComboThinkingLevels(["Nested", "cbai/hy4"], {}, {
       nestedModels: (name) => (name === "Nested" ? ["cbai/hy4", "cbai/glm-5.3"] : []),
     })).toEqual(["high"]);

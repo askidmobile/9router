@@ -1,5 +1,6 @@
 // Re-export from open-sse with localDb integration
 import { getModelAliases, getComboByName, getProviderNodes, getProviderConnections } from "@/lib/localDb";
+import { getCombos } from "@/lib/db/repos/combosRepo.js";
 import { getDisabledModels } from "@/lib/disabledModelsDb";
 import { parseModel as parseModelCore, resolveModelAliasFromMap, getModelInfoCore } from "open-sse/services/model.js";
 import REGISTRY from "open-sse/providers/registry/index.js";
@@ -110,6 +111,14 @@ export async function getComboModels(modelStr) {
   return null;
 }
 
+// Вложенные Combo должны видеть те же отключения, что и верхний уровень.
+export async function getComboLookup() {
+  const [combos, isUsable] = await Promise.all([getCombos(), buildComboMemberFilter()]);
+  return Object.fromEntries(combos.map(({ name, models }) => [
+    name, isUsable && Array.isArray(models) ? models.filter(isUsable) : models,
+  ]));
+}
+
 /**
  * Members the user switched off must not be routed to: a model disabled in the
  * dashboard, or a provider whose every connection is disabled. Combo members
@@ -143,7 +152,7 @@ async function buildComboMemberFilter() {
     const { provider, providerAlias, model } = parseModel(member);
     const keys = [providerAlias, provider, ...(nodeIdsByPrefix.get(providerAlias) || [])].filter(Boolean);
     if (keys.some((k) => offProviders.has(k))) return false;
-    return !keys.some((k) => Array.isArray(disabled[k]) && disabled[k].includes(model));
+    return !keys.some((k) => Array.isArray(disabled[k]) && (disabled[k].includes("*") || disabled[k].includes(model)));
   };
 }
 

@@ -67,6 +67,26 @@ describe("apiKeys access columns: upgrade from the previous schema", () => {
     expect(backups.some((d) => d.startsWith(`schema-1-to-${SCHEMA_VERSION}`))).toBe(true);
   });
 
+  it("сохраняет базу форка со схемой 3 до создания thinkingCache", async () => {
+    writeLegacyDb(tempDir);
+    const old = new DatabaseSync(path.join(tempDir, "db", "data.sqlite"));
+    old.exec("UPDATE _meta SET value = '3' WHERE key = 'backupSchemaVersion'");
+    old.close();
+
+    const { adapter } = await boot();
+    expect(adapter.get("SELECT name FROM sqlite_master WHERE name = 'thinkingCache'")).toBeTruthy();
+    const backups = path.join(tempDir, "db", "backups");
+    const dir = fs.readdirSync(backups).find((name) => name.startsWith("schema-3-to-"));
+    expect(dir).toBeTruthy();
+    const copy = new DatabaseSync(path.join(backups, dir, "data.sqlite"), { readOnly: true });
+    try {
+      expect(copy.prepare("SELECT name FROM apiKeys WHERE id = 'k1'").get().name).toBe("Default Key");
+      expect(copy.prepare("SELECT value FROM _meta WHERE key = 'backupSchemaVersion'").get().value).toBe("3");
+    } finally {
+      copy.close();
+    }
+  });
+
   it("создаёт резервную копию схемы 2 до добавления лимитов и индекса", async () => {
     writeLegacyDb(tempDir);
     const old = new DatabaseSync(path.join(tempDir, "db", "data.sqlite"));

@@ -38,8 +38,7 @@ describe("Combo CTX OUT cap", () => {
     expect(source).toContain('"not configured"');
     expect(source).toContain("Limit across members");
     expect(source).toContain("persistComboExtras");
-    expect(chatSource).toContain("comboMaxOutput: comboStrategies[modelStr]?.maxOutput");
-    expect(chatSource).toContain("clampComboMaxOutput(body, execution.comboMaxOutput)");
+    expect(chatSource).toContain("clampComboMaxOutput({ ...body }, comboCfg.maxOutput)");
     expect(modelsSource).toContain("applyComboCapOverrides");
   });
 });

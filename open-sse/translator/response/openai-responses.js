@@ -7,10 +7,12 @@ import { FORMATS } from "../formats.js";
 import { buildChunk } from "../concerns/chunk.js";
 import { buildUsage } from "../concerns/usage.js";
 import { fallbackToolCallId } from "../concerns/toolCall.js";
+import { RESPONSES_NAMESPACES } from "../schema/blocks.js";
 import { reasoningDelta, extractReasoningText } from "../concerns/reasoning.js";
 import { parseTextToolCalls, stripToolProtocolArtifacts, findDsmlTagStart, isSerializedTextContentPrefix } from "../concerns/textToolCalls.js";
 import { ROLE, OPENAI_BLOCK, RESPONSES_ITEM, OPENAI_FINISH, MODEL_FALLBACK } from "../schema/index.js";
-import { responsesStatusFromFinishReason, finishReasonFromIncompleteReason } from "./openai-responses-json.js";
+export { responsesToolCalls } from "./openai-responses-json.js";
+import { responsesToolCall, responsesStatusFromFinishReason, finishReasonFromIncompleteReason } from "./openai-responses-json.js";
 
 /**
  * Translate OpenAI chunk to Responses API events
@@ -494,54 +496,45 @@ function closeMessage(state, emit, idx) {
   }
 }
 
-function isCustomTool(state, name) {
-  return !!name && state.customToolNames?.has(name);
-}
-
-function extractCustomToolInput(argumentsText) {
-  if (typeof argumentsText !== "string") return "";
-  try {
-    const parsed = JSON.parse(argumentsText);
-    if (parsed && typeof parsed === "object" && typeof parsed.input === "string") return parsed.input;
-  } catch { /* incomplete or raw freeform input */ }
-  return argumentsText;
+function startToolCall(state, emit, idx) {
+  const callId = state.funcCallIds[idx];
+  const name = state.funcNames[idx];
+  if (state.funcItemAdded[idx] || !callId || !name) return;
+  const item = responsesToolCall(callId, name, "", state.customToolNames, state.toolNameMap, state.toolNamespaces);
+  state.funcItemAdded[idx] = item.type;
+  emit("response.output_item.added", {
+    type: "response.output_item.added", output_index: outputIndexFor(state, `tool:${idx}`), item,
+  });
+  if (state.funcArgsBuf[idx] && item.type === RESPONSES_ITEM.FUNCTION_CALL) {
+    emit("response.function_call_arguments.delta", {
+      type: "response.function_call_arguments.delta", item_id: item.id,
+      output_index: outputIndexFor(state, `tool:${idx}`), delta: state.funcArgsBuf[idx],
+    });
+  }
 }
 
 function emitToolCall(state, emit, tc) {
   const tcIdx = tc.index ?? 0;
   const newCallId = tc.id;
   const funcName = tc.function?.name;
+  const grouped = state.toolNameMap?.has(RESPONSES_NAMESPACES);
 
-  if (funcName) state.funcNames[tcIdx] = funcName;
+  if (funcName && !state.funcItemAdded[tcIdx]) {
+    const previous = state.funcNames[tcIdx] || "";
+    state.funcNames[tcIdx] = grouped ? previous + funcName : funcName;
+  }
   if (newCallId) state.funcCallIds[tcIdx] = newCallId;
 
-  // Some compatible providers split the call id and function name across
-  // chunks. Wait for both before deciding whether this is a custom tool;
-  // otherwise an `exec` call can be irreversibly announced as function_call.
-  const callId = state.funcCallIds[tcIdx];
-  if (!state.funcItemAdded[tcIdx] && callId && state.funcNames[tcIdx]) {
-    state.funcItemAdded[tcIdx] = true;
-    const custom = isCustomTool(state, state.funcNames[tcIdx]);
-
-    emit("response.output_item.added", {
-      type: "response.output_item.added",
-      output_index: outputIndexFor(state, `tool:${tcIdx}`),
-      item: {
-        id: `${custom ? "ctc" : "fc"}_${callId}`,
-        type: custom ? RESPONSES_ITEM.CUSTOM_TOOL_CALL : RESPONSES_ITEM.FUNCTION_CALL,
-        ...(custom ? { input: "" } : { arguments: "" }),
-        call_id: callId,
-        name: state.funcNames[tcIdx] || "",
-        ...(state.toolNamespaces?.get(state.funcNames[tcIdx]) ? { namespace: state.toolNamespaces.get(state.funcNames[tcIdx]) } : {})
-      }
-    });
+  // Allow fragmented aliases to finish before committing to a tool type.
+  if (!grouped || tc.function?.arguments || state.funcArgsBuf[tcIdx]) {
+    startToolCall(state, emit, tcIdx);
   }
 
   if (!state.funcArgsBuf[tcIdx]) state.funcArgsBuf[tcIdx] = "";
 
   if (tc.function?.arguments) {
-    const refCallId = state.funcCallIds[tcIdx] || newCallId;
-    if (state.funcItemAdded[tcIdx] && refCallId && !isCustomTool(state, state.funcNames[tcIdx])) {
+    const refCallId = state.funcCallIds[tcIdx];
+    if (state.funcItemAdded[tcIdx] === RESPONSES_ITEM.FUNCTION_CALL && refCallId) {
       emit("response.function_call_arguments.delta", {
         type: "response.function_call_arguments.delta",
         item_id: `fc_${refCallId}`,
@@ -559,11 +552,12 @@ function emitToolCall(state, emit, tc) {
 function closeToolCall(state, emit, idx) {
   const callId = state.funcCallIds[idx];
   if (callId && !state.funcItemDone[idx]) {
+    startToolCall(state, emit, idx);
     const args = state.funcArgsBuf[idx] || "{}";
-    const custom = isCustomTool(state, state.funcNames[idx]);
+    const item = responsesToolCall(callId, state.funcNames[idx] || "", args, state.customToolNames, state.toolNameMap, state.toolNamespaces);
 
-    if (custom) {
-      const input = extractCustomToolInput(args);
+    if (item.type === RESPONSES_ITEM.CUSTOM_TOOL_CALL) {
+      const input = item.input;
       emit("response.custom_tool_call_input.delta", {
         type: "response.custom_tool_call_input.delta",
         item_id: `ctc_${callId}`,
@@ -584,15 +578,6 @@ function closeToolCall(state, emit, idx) {
         arguments: args
       });
     }
-
-    const item = {
-      id: `${custom ? "ctc" : "fc"}_${callId}`,
-      type: custom ? RESPONSES_ITEM.CUSTOM_TOOL_CALL : RESPONSES_ITEM.FUNCTION_CALL,
-      ...(custom ? { input: extractCustomToolInput(args) } : { arguments: args }),
-      call_id: callId,
-      name: state.funcNames[idx] || "",
-      ...(state.toolNamespaces?.get(state.funcNames[idx]) ? { namespace: state.toolNamespaces.get(state.funcNames[idx]) } : {})
-    };
 
     emit("response.output_item.done", {
       type: "response.output_item.done",

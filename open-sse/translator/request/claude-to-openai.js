@@ -25,7 +25,7 @@ export function claudeToOpenAIRequest(model, body, stream, credentials, opts = {
 
   // Max tokens
   if (body.max_tokens) {
-    result.max_tokens = adjustMaxTokens(body);
+    result.max_tokens = adjustMaxTokens(body, opts.modelMaxOutput || undefined);
   }
 
   // Temperature

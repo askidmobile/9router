@@ -7,7 +7,9 @@ import { refreshGoogleToken, refreshCodexToken, updateProviderCredentials } from
 import { resolveOllamaLocalHost } from "open-sse/config/providers.js";
 import { resolveKiroModels } from "open-sse/services/kiroModels.js";
 import { resolveKimchiModels } from "open-sse/services/kimchiModels.js";
-import { resolveCodeBuddyModels } from "open-sse/services/codebuddyModels.js";
+import { supportsLiveCatalog } from "@/shared/utils/selectableModels";
+import { getProviderCatalog } from "@/lib/modelCatalog/sync.js";
+import { discoverConnectionModels, withModelCapabilities } from "@/lib/modelCatalog/discovery.js";
 import { resolveQoderModels, routableQoderModels } from "open-sse/services/qoderModels.js";
 import { resolveGrokCliModels } from "open-sse/services/grokCliModels.js";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
@@ -29,8 +31,6 @@ import { resolveRefuselessModels } from "open-sse/services/refuseless.js";
 import { withLiveCache } from "@/lib/providerModels/liveCache.js";
 import { resolveCommandCodeModels } from "open-sse/services/commandcodeModels.js";
 import { resolveMiniMaxModels } from "open-sse/services/minimaxModels.js";
-import { getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
-import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 import codexProvider from "open-sse/providers/registry/codex.js";
 
 // A vendor that never answers must not hold the dashboard open. Resolvers get
@@ -40,40 +40,6 @@ const MODEL_LIST_TIMEOUT_MS = 20_000;
 // token rotation, timeouts) and expect every call to reach upstream; the cache
 // itself is covered by provider-live-cache.test.js.
 const MODEL_LIST_CACHE_TTL_MS = process.env.NODE_ENV === "test" ? 0 : 60_000;
-/**
- * Fill in what the provider omitted, in the field names the pickers already read.
- *
- * Live catalogs are inconsistent: commandcode reports isVL / isReasoning /
- * contextLength, cursor and zed report almost nothing. Consumers that seed a
- * model's capabilities (CLI-tool cards) otherwise fall back to a text-only,
- * non-reasoning default for every live model. The local registry already knows
- * most of it, so only fill gaps and never overwrite what the provider said.
- */
-const withModelCapabilities = (provider, models) => {
-  if (!Array.isArray(models)) return [];
-
-  return models.map((model) => {
-    const id = model?.id || model?.slug || model?.model;
-    if (!id) return model;
-
-    const caps = getCapabilitiesForModel(provider, id);
-    // A catalog that publishes its own effort set knows better than the static tables.
-    const published = Array.isArray(model.thinking_levels) ? model.thinking_levels : null;
-    const levels = published?.length ? published : getThinkingLevels(provider, id);
-
-    return {
-      ...model,
-      contextLength: model.contextLength ?? caps.contextWindow,
-      // MiniMax advertises its own output limit per model; without it the
-      // generic rule hides the value the catalogue reports.
-      ...(provider === "minimax" ? { maxOutputTokens: model.maxOutputTokens ?? caps.maxOutput } : {}),
-      isVL: model.isVL ?? caps.vision,
-      isReasoning: model.isReasoning ?? caps.reasoning,
-      ...(Array.isArray(levels) && levels.length > 0 ? { thinking_levels: levels } : {}),
-    };
-  });
-};
-
 const GEMINI_CLI_MODELS_URL = "https://cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels";
 
 // Model discovery must identify as the same Codex CLI version as inference.
@@ -451,23 +417,6 @@ const PROVIDER_MODELS_CONFIG = {
   atria: createOpenAIModelsConfig("https://api.atria-asi.ai/v1/models"),
   agnes: createOpenAIModelsConfig("https://apihub.agnes-ai.com/v1/models"),
   bai: createOpenAIModelsConfig("https://api.b.ai/v1/models"),
-  // The gateway has no /models; the catalog is the CLI package's product.json.
-  // A custom resolver keeps the connection key away from that public CDN.
-  "codebuddy-intl": {
-    customResolver: async () => {
-      try {
-        const { models } = await resolveCodeBuddyModels();
-        if (models.length) return { models };
-      } catch (error) {
-        console.log("Failed to fetch CodeBuddy product.json, falling back to static:", error.message);
-        return {
-          models: getStaticProviderModels("codebuddy-intl"),
-          warning: `Failed to fetch CodeBuddy catalog: ${error.message}`,
-        };
-      }
-      return { models: [], warning: "CodeBuddy catalog is empty" };
-    },
-  },
   kimchi: {
     customResolver: async (connection) => {
       const result = await resolveKimchiModels({
@@ -758,7 +707,8 @@ export async function GET(request, { params }) {
   // Tolerate test doubles that call the handler without a real Request.
   const url = request?.url ? new URL(request.url) : null;
 
-  // The capability probe is a local registry check; caching it adds nothing.
+  // Каталог провайдера имеет собственный кэш. Импорт по ID по-прежнему читает именно это подключение.
+  if (url?.searchParams.get("catalog") === "1") return listCatalog(id, false);
   if (url?.searchParams.get("check") === "1") return resolveModelsResponse(request, { params });
 
   const load = async () => {
@@ -798,6 +748,33 @@ export async function GET(request, { params }) {
   }
 }
 
+export async function POST(request, { params }) {
+  const { id } = await params;
+  return listCatalog(id, true);
+}
+
+async function listCatalog(id, forceRefresh) {
+  try {
+    const connection = await getProviderConnectionById(id);
+    if (!connection) return NextResponse.json({ error: "Connection not found" }, { status: 404 });
+    if (!supportsLiveCatalog(connection)) {
+      return NextResponse.json({ error: "No active catalog for this account" }, { status: 400 });
+    }
+    const { provider } = connection;
+    const result = await getProviderCatalog(provider, forceRefresh);
+    if (result.error) return NextResponse.json({ error: result.error }, { status: result.status || 502 });
+    const prefix = ["nous", "qoder", "qoder-cn"].includes(provider);
+    return NextResponse.json({
+      provider, connectionId: id,
+      models: prefix ? result.models.map((m) => ({ ...m, id: `${provider}/${m.id}` })) : result.models,
+      syncedAt: result.syncedAt, unsaved: result.unsaved, warning: result.warning,
+    });
+  } catch (error) {
+    console.warn("Failed to fetch provider models", error.name);
+    return NextResponse.json({ error: "Failed to fetch provider models" }, { status: 500 });
+  }
+}
+
 async function resolveModelsResponse(request, { params }) {
   try {
     const { id } = await params;
@@ -819,7 +796,7 @@ async function resolveModelsResponse(request, { params }) {
 
     // Lightweight capability probe (?check=1) — no upstream call. Lets the UI
     // decide whether to show the "Import Models" button for this provider.
-    if (new URL(request.url).searchParams.get("check") === "1") {
+    if (request?.url && new URL(request.url).searchParams.get("check") === "1") {
       if (isOpenAICompatibleProvider(connection.provider) || isAnthropicCompatibleProvider(connection.provider)) {
         const hasBaseUrl = !!connection.providerSpecificData?.baseUrl;
         return NextResponse.json({
@@ -827,7 +804,7 @@ async function resolveModelsResponse(request, { params }) {
           ...(hasBaseUrl ? {} : { reason: "No base URL configured for compatible provider" }),
         });
       }
-      if (PROVIDER_MODELS_CONFIG[connection.provider]) {
+      if (PROVIDER_MODELS_CONFIG[connection.provider] || supportsLiveCatalog(connection)) {
         return NextResponse.json({ supported: true });
       }
       if (deriveModelsEndpoint(getRegistryEntry(connection.provider))) {
@@ -918,6 +895,14 @@ async function resolveModelsResponse(request, { params }) {
     }
 
     const config = PROVIDER_MODELS_CONFIG[connection.provider];
+    if (!config && supportsLiveCatalog(connection)) {
+      const result = await discoverConnectionModels(connection);
+      if (result.error) return NextResponse.json({ error: result.error }, { status: result.status || 502 });
+      return NextResponse.json({
+        provider: connection.provider, connectionId: connection.id, models: result.models,
+        ...(result.warning ? { warning: result.warning } : {}),
+      });
+    }
     if (!config) {
       const endpoint = deriveModelsEndpoint(getRegistryEntry(connection.provider));
       if (!endpoint) {

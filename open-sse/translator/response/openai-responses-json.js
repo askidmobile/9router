@@ -2,14 +2,43 @@ import { extractReasoningText } from "../concerns/reasoning.js";
 import { parseTextToolCalls } from "../concerns/textToolCalls.js";
 import { extractTextContent } from "../formats/gemini.js";
 import { CLAUDE_STOP, OPENAI_FINISH, ROLE, RESPONSES_ITEM } from "../schema/index.js";
+import { RESPONSES_NAMESPACES, RESPONSES_TOOL } from "../schema/blocks.js";
 
-function extractCustomToolInput(argumentsValue) {
-  const argumentsText = typeof argumentsValue === "string" ? argumentsValue : JSON.stringify(argumentsValue || {});
+function extractCustomToolInput(value) {
+  if (typeof value !== "string") return typeof value?.input === "string" ? value.input : JSON.stringify(value ?? {});
+  if (!value) return value;
   try {
-    const parsed = JSON.parse(argumentsText);
-    if (parsed && typeof parsed === "object" && typeof parsed.input === "string") return parsed.input;
-  } catch { /* raw freeform input */ }
-  return argumentsText;
+    const parsed = JSON.parse(value);
+    return typeof parsed?.input === "string" ? parsed.input : value;
+  } catch {
+    return value;
+  }
+}
+
+export function responsesToolCall(callId, name, args, customToolNames, toolNameMap, toolNamespaces = null) {
+  const identity = toolNameMap?.get(RESPONSES_NAMESPACES)?.get(name);
+  const namespace = identity?.namespace || toolNamespaces?.get(name);
+  const custom = identity ? identity.type === RESPONSES_TOOL.CUSTOM : customToolNames?.has(name);
+  return {
+    type: custom ? RESPONSES_ITEM.CUSTOM_TOOL_CALL : RESPONSES_ITEM.FUNCTION_CALL,
+    id: `${custom ? "ctc" : "fc"}_${callId}`,
+    call_id: callId,
+    name: identity?.name ?? name,
+    ...(namespace && { namespace }),
+    ...(custom
+      ? { input: extractCustomToolInput(args) }
+      : { arguments: typeof args === "string" ? args : JSON.stringify(args ?? {}) }),
+  };
+}
+
+export function responsesToolCalls(calls, customToolNames, toolNameMap, toolNamespaces = null) {
+  if (!Array.isArray(calls) || !calls.length) return [];
+  const custom = Array.isArray(customToolNames) ? new Set(customToolNames) : customToolNames;
+  return calls.map(call => {
+    const fn = call.function || {};
+    const name = toolNameMap?.get(fn.name) || fn.name || "";
+    return responsesToolCall(call.id || "", name, fn.arguments, custom, toolNameMap, toolNamespaces);
+  });
 }
 
 export function responsesStatusFromFinishReason(finishReason) {
@@ -30,7 +59,7 @@ export function finishReasonFromIncompleteReason(reason) {
 }
 
 /** Convert a completed Chat Completions JSON body into Responses API JSON. */
-export function openAICompletionToResponses(responseBody, customToolNames = null, toolNamespaces = null, preserveJsonOutput = false) {
+export function openAICompletionToResponses(responseBody, customToolNames = null, toolNamespaces = null, preserveJsonOutput = false, toolNameMap = null) {
   const choice = responseBody?.choices?.[0];
   if (!choice) return responseBody;
 
@@ -66,32 +95,12 @@ export function openAICompletionToResponses(responseBody, customToolNames = null
     });
   }
 
-  for (const tc of structuredCalls) {
-    const fn = tc.function || {};
-    const custom = customNames.has(fn.name);
-    output.push({
-      type: custom ? RESPONSES_ITEM.CUSTOM_TOOL_CALL : RESPONSES_ITEM.FUNCTION_CALL,
-      id: `${custom ? "ctc" : "fc"}_${tc.id || ""}`,
-      call_id: tc.id || "",
-      name: fn.name || "",
-      ...(namespaces.get(fn.name) ? { namespace: namespaces.get(fn.name) } : {}),
-      ...(custom
-        ? { input: extractCustomToolInput(fn.arguments) }
-        : { arguments: typeof fn.arguments === "string" ? fn.arguments : JSON.stringify(fn.arguments || {}) }),
-    });
-  }
+  output.push(...responsesToolCalls(structuredCalls, customNames, toolNameMap, namespaces));
 
   if (structuredCalls.length === 0) {
     for (const [index, call] of parsedText.calls.entries()) {
       const callId = `call_text${index}_${Date.now().toString(36)}`;
-      output.push({
-        type: RESPONSES_ITEM.FUNCTION_CALL,
-        id: `fc_${callId}`,
-        call_id: callId,
-        name: call.name,
-        arguments: call.arguments,
-        ...(namespaces.get(call.name) ? { namespace: namespaces.get(call.name) } : {}),
-      });
+      output.push(responsesToolCall(callId, call.name, call.arguments, customNames, toolNameMap, namespaces));
     }
   }
 

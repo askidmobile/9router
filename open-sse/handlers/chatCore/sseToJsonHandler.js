@@ -329,12 +329,10 @@ async function readForcedSSE({ providerResponse, sourceFormat, targetFormat, pro
     // already imports parseSSEToOpenAIResponse from this module.
     responseMetadata.observe(parsed);
     const finalBody = sourceFormat === FORMATS.OPENAI_RESPONSES
-      ? openAICompletionToResponses(parsed, customToolNames, toolNamespaces, isJsonOutputRequested(body))
-      : sourceFormat === FORMATS.CLAUDE
-        ? openAICompletionToClaudeMessage(parsed)
-        : parsed;
+      ? openAICompletionToResponses(parsed, customToolNames, toolNamespaces, isJsonOutputRequested(body), toolNameMap)
+      : restoreToolNames(sourceFormat === FORMATS.CLAUDE ? openAICompletionToClaudeMessage(parsed) : parsed, toolNameMap);
 
-    return { success: true, response: new Response(JSON.stringify(restoreToolNames(responseMetadata.apply(finalBody), toolNameMap)), { headers: responseMetadata.headers({ "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" }) }) };
+    return { success: true, response: new Response(JSON.stringify(responseMetadata.apply(finalBody)), { headers: responseMetadata.headers({ "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" }) }) };
   } catch (err) {
     throwIfAborted(signal);
     console.error("[ChatCore] Chat Completions SSE→JSON failed:", err);

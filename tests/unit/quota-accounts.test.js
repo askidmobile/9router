@@ -19,6 +19,20 @@ describe("account quotas through dispatch and dashboard normalization", () => {
     expect(usage.quotas["Free requests/day"]).toMatchObject({ used: 12, total: 1000 });
   });
 
+  it("отличает действующий бюджет OpenRouter от баланса и лимита ключа", async () => {
+    const resetAt = "2030-02-01T00:00:00.000Z";
+    proxyAwareFetch.mockResolvedValueOnce(json({ data: {
+      limit: 30, limit_remaining: 10,
+      effective_budget: { limit_usd: 12, spend_usd: 7, remaining_usd: 5, resets_at: resetAt },
+      free_model_daily_requests: { used: 1, limit: 10 },
+    } })).mockResolvedValueOnce(json({ data: { total_credits: 30, total_usage: 5 } }));
+    const { quotas } = await getUsageForProvider({ provider: "openrouter", apiKey: "fixture-key" });
+    expect(quotas["Budget (USD)"]).toMatchObject({ used: 7, total: 12, resetAt, unit: "USD" });
+    expect(quotas["Balance (USD)"]).toMatchObject({ total: 25, isCreditBalance: true });
+    expect(quotas["Key limit (USD)"]).toMatchObject({ total: 30, used: 20 });
+    expect(quotas["Free requests/day"]).toMatchObject({ used: 1, total: 10 });
+  });
+
   it("keeps zero/negative balances and does not fail on free-tier accounts", async () => {
     for (const balance of [0, -1.25]) {
       proxyAwareFetch.mockResolvedValueOnce(json({ data: { limit: null, is_free_tier: true, free_model_daily_requests: { used: 5, limit: 50, remaining: 45 } } }))

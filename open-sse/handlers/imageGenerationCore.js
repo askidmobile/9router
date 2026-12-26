@@ -4,7 +4,7 @@ import { HTTP_STATUS } from "../config/runtimeConfig.js";
 import { refreshWithRetry } from "../services/tokenRefresh.js";
 import { getExecutor } from "../executors/index.js";
 import { getImageAdapter } from "./imageProviders/index.js";
-import { urlToBase64 } from "./imageProviders/_base.js";
+import { readImageUsage, urlToBase64 } from "./imageProviders/_base.js";
 import { createResponseMetadata } from "../utils/responseMetadata.js";
 
 function serializeRequestBody(requestBody) {
@@ -59,15 +59,31 @@ async function handleImageGenerationCoreWithProxy({
     );
   }
 
+  async function reportSuccess(tokens) {
+    if (tokens) await onUsage?.(tokens);
+    await onRequestSuccess?.(tokens);
+  }
+
+  async function normalizeResult(raw) {
+    responseMetadata.observe(raw);
+    const normalized = adapter.normalize(raw, body.prompt);
+    responseMetadata.observe(normalized);
+    const result = normalized.created && Array.isArray(normalized.data) ? normalized : raw;
+    // Some adapters return a prompt-only placeholder when no image was generated.
+    const hasImage = Array.isArray(result?.data) && result.data.some((item) => item?.b64_json || item?.url);
+    if (hasImage && !raw.error && !raw.response?.error) {
+      const usage = readImageUsage(raw.usageMetadata ?? raw.response?.usageMetadata ?? raw.usage);
+      await reportSuccess(usage?.tokens);
+    }
+    return responseMetadata.applyJson(result);
+  }
+
   // Executor-delegating adapters: skip manual URL/headers/body, use the proven executor flow
   if (adapter.useExecutor && adapter.executeViaExecutor) {
     try {
       log?.debug?.("IMAGE", `${provider.toUpperCase()} | ${model} | prompt="${body.prompt.slice(0, 50)}..." (executor)`);
       const responseBody = await adapter.executeViaExecutor(model, body, credentials, log, responseMetadata);
-      responseMetadata.observe(responseBody);
-      if (onRequestSuccess) await onRequestSuccess();
-      const normalized = adapter.normalize(responseBody, body.prompt);
-      const finalBody = responseMetadata.applyJson((normalized.created && Array.isArray(normalized.data)) ? normalized : responseBody);
+      const finalBody = await normalizeResult(responseBody);
 
       if (binaryOutput) {
         const first = finalBody.data?.[0];
@@ -207,15 +223,14 @@ async function handleImageGenerationCoreWithProxy({
         headers,
         log,
         streamToClient,
-        onRequestSuccess,
-        onUsage,
+        onRequestSuccess: reportSuccess,
         url,
         requestBody,
         model,
         body,
         responseMetadata,
       });
-      // Codex streaming case: returns an SSE Response directly
+      // The stream reports success only after receiving a final image.
       if (parsed?.sseResponse) {
         return { success: true, response: parsed.sseResponse };
       }
@@ -226,15 +241,7 @@ async function handleImageGenerationCoreWithProxy({
     return createErrorResult(HTTP_STATUS.BAD_GATEWAY, parseError.message || `Invalid response from ${provider}`);
   }
 
-  if (onRequestSuccess) await onRequestSuccess();
-  responseMetadata.observe(parsed);
-
-  // Normalize → OpenAI-compatible shape
-  const normalized = adapter.normalize(parsed, body.prompt);
-  responseMetadata.observe(normalized);
-
-  // Already in OpenAI shape? skip re-normalize
-  const finalBody = responseMetadata.applyJson((normalized.created && Array.isArray(normalized.data)) ? normalized : parsed);
+  const finalBody = await normalizeResult(parsed);
 
   // Binary output: decode first b64_json (or fetch url) into raw bytes
   if (binaryOutput) {

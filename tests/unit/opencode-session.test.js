@@ -282,6 +282,39 @@ describe("OpenCode Stable Session Reuse (429 follow-up)", () => {
     expect(second).toBe(first);
   });
 
+  it("applies the read/shell free-tier fingerprint on Chat Completions", () => {
+    const executor = getExecutor("opencode");
+
+    const chatNoTools = executor.transformRequest("nemotron-3-ultra-free", {
+      messages: [{ role: "user", content: "hi" }],
+    });
+    expect(chatNoTools.stream).toBe(true);
+    // tool_choice "none" is answered with 403 FreeTierError upstream.
+    expect(chatNoTools.tool_choice).toBeUndefined();
+    expect(chatNoTools.tools.map((t) => t.function?.name)).toEqual(["edit", "glob", "grep", "read", "shell"]);
+    expect(chatNoTools.messages[0].role).toBe("system");
+
+    const chatWithTools = executor.transformRequest("nemotron-3-ultra-free", {
+      messages: [{ role: "user", content: "hi" }],
+      tools: [
+        { type: "function", function: { name: "Bash", description: "Claude Code tool" } },
+        { type: "function", function: { name: "Read", description: "Claude Code tool" } },
+      ],
+      tool_choice: "auto",
+    });
+    expect(chatWithTools.tool_choice).toBe("auto");
+    // `Read` cannot carry the core schema, so it travels under `read_client`
+    // while the exact core definitions are appended.
+    expect(chatWithTools.tools.map((t) => t.function?.name)).toEqual(["Bash", "read_client", "edit", "glob", "grep", "read", "shell"]);
+
+    const chatClash = executor.transformRequest("nemotron-3-ultra-free", {
+      messages: [{ role: "user", content: "hi" }],
+      tools: [{ type: "function", function: { name: "read", description: "existing" } }],
+    });
+    expect(chatClash.tools.map((t) => t.function?.name)).toEqual(["read_client", "edit", "glob", "grep", "read", "shell"]);
+    expect(chatClash.tools[0].function.description).toBe("existing");
+  });
+
   it("cloaks Muse Responses requests even when the client already supplies tools", () => {
     const executor = getExecutor("opencode");
     const transformed = executor.transformRequest("muse-spark-1.3-contributor-free(xhigh)", {
@@ -298,12 +331,8 @@ describe("OpenCode Stable Session Reuse (429 follow-up)", () => {
 
     expect(transformed.stream).toBe(true);
     expect(transformed.reasoning?.effort).toBe("xhigh");
-    const names = transformed.tools.map((tool) => tool.name);
-    expect(names).toContain("zcode_search");
-    expect(names).toContain("shell");
-    expect(names).toContain("read");
-    expect(names.filter((name) => name === "shell")).toHaveLength(1);
-    expect(names.filter((name) => name === "read")).toHaveLength(1);
+    expect(transformed.tools.map((tool) => tool.name)).toEqual(["zcode_search", "edit", "glob", "grep", "read", "shell"]);
+    expect(transformed.instructions).toMatch(/Do not call the `edit` or `glob` or `grep` or `read` or `shell` tools/);
   });
 
   it("declares forceStream on the opencode transport so chatCore serves SSE upstream", async () => {

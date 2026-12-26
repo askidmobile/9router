@@ -70,7 +70,7 @@ describe("AI Studio model import", () => {
   });
 
   it("renames the provider without changing its routing identity and offers valid Flex variants", () => {
-    expect(gemini.display.name).toBe("Google AI Studio");
+    expect(gemini.display.name).toBe("Gemini (AI Studio)");
     expect(gemini.id).toBe("gemini");
     expect(gemini.alias).toBe("gemini");
     const ids = gemini.models.filter((m) => !m.kind).map((m) => m.id);

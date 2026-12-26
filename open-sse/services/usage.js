@@ -22,6 +22,7 @@ import { getDeepseekUsage } from "./usage/deepseek.js";
 import { getExperientialUsage } from "./usage/experiential.js";
 import { getCloudflareUsage } from "./usage/cloudflare.js";
 import { getCommandCodeUsage } from "./usage/commandcode.js";
+import { getOpenRouterUsage } from "./usage/openrouter.js";
 import { getOpenCodeGoUsage } from "./usage/opencode-go.js";
 import { getOpenCodeZenUsage } from "./usage/opencode-zen.js";
 import { getGroqUsage } from "./usage/groq.js";
@@ -43,7 +44,6 @@ import {
   getOllamaUsage,
   getVercelAiGatewayUsage,
   getQoderUsage,
-  getOpenRouterUsage,
 } from "./usage/misc.js";
 
 /**
@@ -78,7 +78,7 @@ const USAGE_HANDLERS = {
   "qoder-cn": (c) => getQoderUsageFor(c),
   iflow: (c) => getIflowUsage(c.accessToken),
   ollama: (c) => getOllamaUsage(c.apiKey, c.proxyOptions),
-  openrouter: (c) => getOpenRouterUsage(c.apiKey, c.proxyOptions),
+  openrouter: (c) => getOpenRouterUsage(c.apiKey || c.accessToken, c.proxyOptions),
   // OAuth connections store the coding-plan key on accessToken (no apiKey)
   glm: (c) => getGlmUsage(c.apiKey || c.accessToken, c.provider, c.proxyOptions),
   "glm-cn": (c) => getGlmUsage(c.apiKey || c.accessToken, c.provider, c.proxyOptions),

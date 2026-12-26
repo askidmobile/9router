@@ -20,6 +20,7 @@ export default {
   // Quota card: per-key spend limit + account balance via /api/v1/key and /credits
   features: { usage: true, usageApikey: true },
   transport: {
+    thinkingReplay: { preserveDetails: true },
     baseUrl: "https://openrouter.ai/api/v1/chat/completions",
     thinkingFormat: "openai",
     headers: {
@@ -78,4 +79,5 @@ export default {
   },
   modelsFetcher: { url: "https://openrouter.ai/api/v1/models", type: "openrouter-free" },
   passthroughModels: true,
+  features: { usage: true, usageApikey: true },
 };

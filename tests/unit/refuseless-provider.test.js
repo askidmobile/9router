@@ -129,11 +129,9 @@ describe("Refuseless pricing and caps", () => {
   it("resolves the static table and unknown ids stay unpriced", () => {
     expect(getPricingForModel("refuseless", "glm-5.3-abliterated")).toMatchObject({ input: 2, output: 3, cached: 0.35 });
     expect(getPricingForModel("refuseless", "deepseek-v4.1-flash-fast")).toMatchObject({ input: 0.05, output: 0.15 });
-    // minimax-m3.1-flash joined after the published price snapshot: no
-    // Refuseless-specific rate, so it falls through to the canonical MiniMax
-    // pattern rather than showing $0.
+    // Без тарифа Refuseless используется добавленная в v0.6.5 точная цена MiniMax.
     expect(PROVIDER_PRICING.refuseless["minimax-m3.1-flash"]).toBeUndefined();
-    expect(getPricingForModel("refuseless", "minimax-m3.1-flash")?.input).toBe(0.5);
+    expect(getPricingForModel("refuseless", "minimax-m3.1-flash")).toMatchObject({ input: 0.15, output: 0.6 });
   });
 
   it("marks GLM/MiniMax as thinking-always-on and DeepSeek as switchable", () => {

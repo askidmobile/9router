@@ -12,6 +12,7 @@ import { unwrapClineEnvelope } from "../../shared/clineEnvelope.js";
 import { buildRequestDetail, extractRequestConfig, extractUsageFromResponse, saveUsageStats, formatDoneLine } from "./requestDetail.js";
 import { appendRequestLog, saveRequestDetail } from "@/lib/usageDb.js";
 import { decloakToolNames } from "../../utils/claudeCloaking.js";
+import { RESPONSES_NAMESPACES } from "../../translator/schema/blocks.js";
 import { ROLE } from "../../translator/schema/index.js";
 import { openAICompletionToResponses } from "../../translator/response/openai-responses-json.js";
 import { throwIfAborted } from "../../utils/abort.js";
@@ -23,18 +24,23 @@ import { isJsonOutputRequested } from "../../translator/concerns/textToolCalls.j
 /**
  * Translate non-streaming response body from provider format → OpenAI format.
  */
-export function translateNonStreamingResponse(responseBody, targetFormat, sourceFormat, customToolNames = null, toolNamespaces = null, preserveJsonOutput = false) {
+export function translateNonStreamingResponse(responseBody, targetFormat, sourceFormat, customToolNames = null, toolNamespaces = null, preserveJsonOutput = false, toolNameMap = null) {
+  // В старом вызове пятым аргументом идёт список пространств имён, в новом — карта алиасов.
+  if (!toolNameMap && toolNamespaces instanceof Map && toolNamespaces.has(RESPONSES_NAMESPACES)) {
+    toolNameMap = toolNamespaces;
+    toolNamespaces = null;
+  }
   if (targetFormat === sourceFormat) return responseBody;
   // Complete both stages for non-Chat providers too. Returning the intermediate
   // Chat object loses Responses output/status (notably for Codex compaction).
   if (sourceFormat === FORMATS.OPENAI_RESPONSES && targetFormat !== FORMATS.OPENAI) {
     const intermediate = translateNonStreamingResponse(responseBody, targetFormat, FORMATS.OPENAI, customToolNames);
-    return intermediate?.choices ? openAICompletionToResponses(intermediate, customToolNames, toolNamespaces, preserveJsonOutput) : intermediate;
+    return intermediate?.choices ? openAICompletionToResponses(intermediate, customToolNames, toolNamespaces, preserveJsonOutput, toolNameMap) : intermediate;
   }
   // Provider responded in OpenAI Chat Completions shape but the client speaks
   // Responses API — convert so tool_calls/text surface as Responses `output`.
   if (targetFormat === FORMATS.OPENAI && sourceFormat === FORMATS.OPENAI_RESPONSES) {
-    return openAICompletionToResponses(responseBody, customToolNames, toolNamespaces, preserveJsonOutput);
+    return openAICompletionToResponses(responseBody, customToolNames, toolNamespaces, preserveJsonOutput, toolNameMap);
   }
   if (targetFormat === FORMATS.OPENAI && sourceFormat === FORMATS.CLAUDE) {
     return openAICompletionToClaudeMessage(responseBody);
@@ -58,7 +64,7 @@ export function translateNonStreamingResponse(responseBody, targetFormat, source
         else if (part.text !== undefined) textContent += part.text;
         if (part.functionCall) {
           toolCalls.push({
-            id: `call_${part.functionCall.name}_${Date.now()}_${toolCalls.length}`,
+            id: part.functionCall.id || `call_${part.functionCall.name}_${Date.now()}_${toolCalls.length}`,
             type: "function",
             function: { name: part.functionCall.name, arguments: JSON.stringify(part.functionCall.args || {}) }
           });
@@ -265,9 +271,8 @@ async function readNonStreamingResponse({ providerResponse, provider, model, sou
   saveUsageStats({ provider, model, tokens: usage, connectionId, apiKey, endpoint: clientRawRequest?.endpoint, silent: true });
   if (log?.line) log.line(reqTag, "📊", formatDoneLine({ usage, latency: { total: Date.now() - requestStartTime } }));
 
-  responseMetadata.observe(responseBody);
   const translatedResponse = responseMetadata.apply(needsTranslation(targetFormat, sourceFormat)
-    ? translateNonStreamingResponse(responseBody, targetFormat, sourceFormat, customToolNames, toolNamespaces, isJsonOutputRequested(body))
+    ? translateNonStreamingResponse(responseBody, targetFormat, sourceFormat, customToolNames, toolNamespaces, isJsonOutputRequested(body), toolNameMap)
     : responseBody);
   const isClaudeMessageResponse = sourceFormat === FORMATS.CLAUDE && translatedResponse?.type === "message";
   // Responses-format translation produces a `object:"response"` body with no
@@ -335,9 +340,12 @@ async function readNonStreamingResponse({ providerResponse, provider, model, sou
     console.error("[RequestDetail] Failed to save:", err.message);
   });
 
+  const output = isResponsesResponse && targetFormat !== sourceFormat
+    ? translatedResponse
+    : restoreToolNames(translatedResponse, toolNameMap);
   return {
     success: true,
-    response: new Response(JSON.stringify(restoreToolNames(translatedResponse, toolNameMap)), {
+    response: new Response(JSON.stringify(output), {
       headers: responseMetadata.headers({ "Content-Type": "application/json", "Access-Control-Allow-Origin": "*", ...upstreamResponseHeaders(providerResponse.headers) })
     })
   };

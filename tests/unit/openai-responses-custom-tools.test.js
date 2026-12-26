@@ -6,6 +6,7 @@ import "../translator/registerAll.js";
 import { translateRequest } from "../../open-sse/translator/index.js";
 import { openaiToOpenAIResponsesResponse } from "../../open-sse/translator/response/openai-responses.js";
 import { initState } from "../../open-sse/translator/index.js";
+import { RESPONSES_NAMESPACES } from "../../open-sse/translator/schema/blocks.js";
 import { FORMATS } from "../../open-sse/translator/formats.js";
 
 const ROOT_UNION_TOOL = {
@@ -81,8 +82,9 @@ describe("Codex Responses Lite custom tools → OpenAI Chat", () => {
     }, true, null);
 
     const names = out.tools.map((tool) => tool.function.name);
-    expect(names).toEqual(["exec", "wait", "spawn_agent"]);
-    expect(out._customToolNames).toEqual(["exec"]);
+    const identities = out._toolNameMap.get(RESPONSES_NAMESPACES);
+    expect(names.map(name => identities.get(name).name)).toEqual(["exec", "wait", "spawn_agent"]);
+    expect(out._customToolNames).toEqual([names[0]]);
     expect(names).not.toContain("functions");
     expect(names).not.toContain("collaboration");
   });
@@ -126,7 +128,10 @@ describe("Codex Responses Lite custom tools → OpenAI Chat", () => {
       ],
     }, true, null);
 
-    expect(out._toolNamespaces).toEqual([["spawn_agent", "multi_agent_v1"]]);
+    const alias = out.tools[0].function.name;
+    expect(out._toolNameMap.get(RESPONSES_NAMESPACES).get(alias)).toMatchObject({
+      name: "spawn_agent", namespace: "multi_agent_v1",
+    });
   });
 
   it("preserves namespace metadata when pivoting Responses requests through OpenAI to Ollama", () => {
@@ -145,8 +150,10 @@ describe("Codex Responses Lite custom tools → OpenAI Chat", () => {
 
     expect(out.model).toBe("glm/glm-5.3");
     expect(out._customToolNames).toBeUndefined();
-    expect(out._toolNameMap).toBeUndefined();
-    expect(out._toolNamespaces).toEqual([["spawn_agent", "multi_agent_v1"]]);
+    const alias = out.tools[0].function.name;
+    expect(out._toolNameMap.get(RESPONSES_NAMESPACES).get(alias)).toMatchObject({
+      name: "spawn_agent", namespace: "multi_agent_v1",
+    });
   });
 
   it("converts completed hosted web_search history into Chat-visible context", () => {

@@ -42,6 +42,9 @@ export default {
   ],
   models: [
     { id: "gpt-5.5", name: "GPT-5.5" },
+    { id: "gpt-6.3-astra", name: "GPT-6.3 Astra" },
+    { id: "gpt-6.2-astra", name: "GPT-6.2 Astra" },
+    { id: "gpt-6.2-sol", name: "GPT-6.2 Sol" },
     // These reject function tools on /chat/completions ("Function tools with
     // reasoning_effort are not supported ... in /v1/chat/completions") and the
     // -pro models are not served there at all. Verified live 2026-11-04.
